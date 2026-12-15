@@ -161,8 +161,156 @@ Hooks.on("canvasReady", function () {
     else PlayerHUD.debouncedRender();
 });
 
+let targetSelectionApi = null;
+let targetSelectionState = null;
+let unsubscribeTargetSelection = null;
+let lastTargetSelectionEndedAt = 0;
+let targetSelectionRefreshFrame = null;
+
+function bindTargetSelectionApi(api) {
+    if (!api || typeof api.subscribe !== "function" || typeof api.select !== "function") return;
+    unsubscribeTargetSelection?.();
+    targetSelectionApi = api;
+    unsubscribeTargetSelection = api.subscribe(snapshot => {
+        if (targetSelectionState && !snapshot) lastTargetSelectionEndedAt = Date.now();
+        targetSelectionState = snapshot;
+        refreshPartyTargetSelection();
+    });
+}
+
+Hooks.on("xjzl.targetSelectionReady", bindTargetSelectionApi);
+Hooks.once("ready", () => bindTargetSelectionApi(game.xjzl?.api?.targetSelection));
+
+function refreshPartyTargetSelection() {
+    targetSelectionRefreshFrame ??= requestAnimationFrame(() => {
+        targetSelectionRefreshFrame = null;
+        const root = document.getElementById("xjzl-custom-hud");
+        if (!root) return;
+        const snapshot = targetSelectionState;
+        const candidates = new Set(snapshot?.candidates?.map(token => token.uuid) ?? []);
+        const selected = new Map(snapshot?.selected?.map((token, i) => [token.uuid, i + 1]) ?? []);
+        root.querySelectorAll(".hud-card[data-token-uuid]").forEach(card => {
+            const uuid = card.dataset.tokenUuid;
+            const index = selected.get(uuid);
+            const badge = card.querySelector(".hud-target-index");
+            if (badge) badge.textContent = index ? "选 " + index : "";
+            const distance = card.querySelector(".hud-target-distance");
+            if (distance) distance.textContent = snapshot?.distances?.[uuid] ?? "";
+            card.classList.toggle("is-target-candidate", snapshot?.phase === "targeting" && candidates.has(uuid));
+            card.classList.toggle("is-target-selected", snapshot?.phase === "targeting" && selected.has(uuid));
+            card.classList.toggle("is-target-hovered", snapshot?.phase === "targeting" && snapshot.hovered?.uuid === uuid);
+            card.classList.toggle("target-selection-editing", snapshot?.phase === "editing");
+            if (snapshot?.phase === "targeting" && candidates.has(uuid)) card.dataset.xjzlTargetSession = snapshot.id;
+            else delete card.dataset.xjzlTargetSession;
+        });
+    });
+}
+
+function bindPartyTargetSelection(root) {
+    if (!root || root.dataset.targetSelectionBound === "true") return;
+    root.dataset.targetSelectionBound = "true";
+    root.addEventListener("click", event => {
+        const card = event.target.closest(".hud-card[data-token-uuid]");
+        const snapshot = targetSelectionState;
+        if (!card || event.detail > 1) return;
+        if (snapshot?.phase === "targeting" && targetSelectionApi
+            && card.dataset.xjzlTargetSession === snapshot.id) {
+            event.preventDefault();
+            event.stopPropagation();
+            targetSelectionApi.select(snapshot.id, card.dataset.tokenUuid);
+            return;
+        }
+        if (snapshot?.phase || Date.now() - lastTargetSelectionEndedAt < 350) return;
+        if (!event.target.closest(".hud-avatar-container")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const token = canvas.tokens?.get(card.dataset.tokenId);
+        if (targetSelectionState || !token || token.document.uuid !== card.dataset.tokenUuid || token.document.hidden || !token.visible) return;
+        if (token.actor?.isOwner) token.control({ releaseOthers: true, pan: true });
+        else void token.panCanvas();
+    }, true);
+    root.addEventListener("dblclick", event => {
+        const card = event.target.closest(".hud-card[data-token-uuid]");
+        if (!card || !event.target.closest(".hud-avatar-container")
+            || targetSelectionState?.phase || Date.now() - lastTargetSelectionEndedAt < 350) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const token = canvas.tokens?.get(card.dataset.tokenId);
+        if (!token?.visible || token.document.hidden || token.document.uuid !== card.dataset.tokenUuid || !token.actor?.isOwner) return;
+        token.actor.sheet?.render?.(true);
+    }, true);
+    root.addEventListener("pointerover", event => {
+        const card = event.target.closest(".hud-card[data-token-uuid]");
+        if (card && !card.contains(event.relatedTarget)) {
+            card.classList.add("is-party-hovered");
+            if (targetSelectionState?.phase === "targeting") targetSelectionApi?.hover(targetSelectionState.id, card.dataset.tokenUuid);
+            else if (!targetSelectionState) {
+                // 与 V14 战斗追踪器一致，仅对当前可见且允许悬停的对象触发地图高亮。
+                const token = canvas.tokens?.get(card.dataset.tokenId);
+                if (token?.visible && !token.document.hidden && token._canHover(game.user, event)) {
+                    token._onHoverIn(event, { hoverOutOthers: true });
+                }
+            }
+        }
+    });
+    root.addEventListener("pointerout", event => {
+        const card = event.target.closest(".hud-card[data-token-uuid]");
+        if (card && !card.contains(event.relatedTarget)) {
+            card.classList.remove("is-party-hovered");
+            const token = canvas.tokens?.get(card.dataset.tokenId);
+            if (token?.hover) token._onHoverOut(event);
+            if (targetSelectionState?.phase === "targeting") targetSelectionApi?.hover(targetSelectionState.id, null);
+        }
+    });
+    refreshPartyTargetSelection();
+}
+
+Hooks.on("hoverToken", (token, hovered) => {
+        if (targetSelectionState?.phase) return;
+        const card = document.getElementById(`hud-token-${token?.id}`);
+        card?.classList.toggle("is-map-hovered", hovered === true);
+});
+
+let markerFrame = null;
+/** 多张卡片在一帧内完成渲染时只计算一次行动顺序。 */
+function schedulePartyMarkers() {
+    markerFrame ??= requestAnimationFrame(() => {
+        markerFrame = null;
+        updatePartyCombatMarkers();
+    });
+}
+
+Hooks.on("deleteCombat", schedulePartyMarkers);
+
+/** 只对当前可见的参战者连续编号，跳过战斗追踪器隐藏的单位。 */
+function updatePartyCombatMarkers() {
+    const root = document.getElementById("xjzl-custom-hud");
+    if (!root) return;
+    const cards = [...root.querySelectorAll(".hud-card[data-token-id]")];
+    const combat = game.combat;
+    const turns = combat?.started && (!combat.scene || combat.scene.id === canvas.scene?.id) ? combat.turns ?? [] : [];
+    const visibleCards = new Map(cards.map(card => [card.dataset.tokenId, card]));
+    const visibleTurns = turns.filter(combatant => visibleCards.has(combatant.tokenId) && (game.user.isGM || !combatant.hidden));
+    const current = combat?.started ? combat.combatant : null;
+    const next = current ? combat.nextCombatant : null;
+    for (const card of cards) {
+        const marker = card.querySelector(".hud-combat-order");
+        const turnLabel = card.querySelector(".hud-turn-label");
+        const tokenId = card.dataset.tokenId;
+        const position = visibleTurns.findIndex(combatant => combatant.tokenId === tokenId);
+        const active = position >= 0 && current?.tokenId === tokenId;
+        const upcoming = position >= 0 && !active && next?.tokenId === tokenId;
+        if (marker) marker.textContent = position >= 0 ? String(position + 1) : "";
+        if (turnLabel) turnLabel.textContent = active ? "行动中" : upcoming ? "下一位" : "";
+        card.classList.toggle("is-combatant", position >= 0);
+        card.classList.toggle("is-current-turn", active);
+        card.classList.toggle("is-next-turn", upcoming);
+    }
+}
+
 let lastAutoSelectedTurn = null;
 Hooks.on("updateCombat", (combat, changed, options) => {
+    schedulePartyMarkers();
     if (options?.turnEvents === false || !game.user.isGM || !game.settings.get("xjzl-token-hud", "autoSelectNpcTurn")) return;
     if (changed.turn === undefined && changed.round === undefined) return;
     if (!canvas.ready || !combat.started || !combat.isActive || game.combat !== combat) return;
@@ -297,11 +445,14 @@ Hooks.on("deleteToken", (tokenDocument) => removeTokenCard(tokenDocument.id));
 Hooks.on("createCombatant", (combatant) => { // 加入战斗
     const token = canvas.tokens.get(combatant.tokenId);
     if (token) updateSingleToken(token);
+    schedulePartyMarkers();
 });
 Hooks.on("deleteCombatant", (combatant) => { // 离开战斗
     const token = canvas.tokens.get(combatant.tokenId);
     if (token) updateSingleToken(token);
+    schedulePartyMarkers();
 });
+Hooks.on("updateCombatant", () => schedulePartyMarkers());
 Hooks.on("deleteCombat", () => { // 战斗结束
     // 删除遭遇后 Token 的 inCombat 状态可能在当前调用栈结束后才同步。
     // 延后一帧刷新，避免旧状态把已删除的 HUD 卡片重新创建出来。
@@ -392,6 +543,7 @@ async function createHUDContainer() {
     const existing = document.getElementById("xjzl-custom-hud");
     if (existing) {
         setupHudDragging(existing);
+        bindPartyTargetSelection(existing);
         return;
     }
 
@@ -402,6 +554,7 @@ async function createHUDContainer() {
         const html = await HUD_STATE.renderer("modules/xjzl-token-hud/templates/hud-container.hbs", {});
         if (document.getElementById("xjzl-custom-hud")) return;
         document.body.insertAdjacentHTML('beforeend', html);
+        bindPartyTargetSelection(document.getElementById("xjzl-custom-hud"));
 
         // 绑定“一键收起”按钮事件
         const toggleBtn = document.getElementById("hud-toggle-party-btn");
@@ -640,6 +793,8 @@ function updateAllTokens() {
         if (!currentIds.has(card.dataset.tokenId)) card.remove();
     });
     updateHudEmptyState();
+    schedulePartyMarkers();
+    refreshPartyTargetSelection();
 }
 
 /**
@@ -741,7 +896,7 @@ async function updateSingleToken(token) {
     // 1. 卡片不存在：创建新卡片
     if (!card) {
         const data = {
-            id, name: token.name, img: actorImg, actorImg: actorImg, isVideo: isVideo,
+            id, uuid: token.document.uuid, name: token.name, img: actorImg, actorImg: actorImg, isVideo: isVideo,
             hpValue, hpMax, hpPercent,
             neiliValue, neiliMax, neiliPercent, hasNeili,
             rageDots, rageValue, hasRage,
@@ -769,6 +924,7 @@ async function updateSingleToken(token) {
 
     // 2. 卡片已存在：局部更新
     if (card) {
+        card.dataset.tokenUuid = token.document.uuid;
         // 应用/移除保密模式类名
         if (isSecretMode) {
             card.classList.add('mode-secret');
@@ -959,6 +1115,8 @@ async function updateSingleToken(token) {
         // 更新状态缓存
         HUD_STATE.tokens.set(id, { hp: hpValue, neili: neiliValue, rage: rageValue });
     }
+    schedulePartyMarkers();
+    refreshPartyTargetSelection();
 }
 
 /**
@@ -972,6 +1130,7 @@ function removeTokenCard(tokenId) {
         setTimeout(() => {
             card.remove();
             updateHudEmptyState();
+            updatePartyCombatMarkers();
         }, 300);
     }
     HUD_STATE.tokens.delete(tokenId);

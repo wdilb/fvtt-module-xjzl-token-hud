@@ -1,7 +1,11 @@
-<div class="hud-card {{type}}" id="hud-token-{{id}}" data-token-id="{{id}}">
-    <div class="hud-card-signal" aria-hidden="true">
+<div class="hud-card {{type}}" id="hud-token-{{id}}" data-token-id="{{id}}" data-token-uuid="{{uuid}}">
+    <span class="hud-combat-order" aria-label="战斗序位"></span>
+    <div class="hud-card-signal">
         <span class="signal-dot"></span>
         <span>{{#if isEnemy}}敌方{{else}}友方{{/if}}</span>
+        <span class="hud-target-distance"></span>
+        <span class="hud-target-index"></span>
+        <span class="hud-turn-label" aria-live="polite"></span>
     </div>
 
     <div class="hud-avatar-container">
