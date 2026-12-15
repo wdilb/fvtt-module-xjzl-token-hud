@@ -8,7 +8,6 @@ export class PlayerHUD {
     static debouncedRender = null;
     static initialized = false;
     static renderVersion = 0;
-    static ownsTracker = false;
     static panelStates = new Map();
     static recentMoves = new Map();
     static pinQueues = new Map();
@@ -50,7 +49,12 @@ export class PlayerHUD {
         Hooks.on("updateUser", user => {
             if (user.id === game.user.id) this.debouncedRender();
         });
-        Hooks.on("xjzl.actionTrackerReady", () => this.debouncedRender());
+        // 接管持续整个客户端会话，避免折叠、切换角色或场景时重新弹出系统动作窗。
+        this.claimTracker();
+        Hooks.on("xjzl.actionTrackerReady", () => {
+            this.claimTracker();
+            this.debouncedRender();
+        });
 
         // 只记录本机已经生成消息的武学，不把取消配置或取消选人计入最近。
         Hooks.on("xjzl.rollMove", (item, move, message) => {
@@ -85,7 +89,6 @@ export class PlayerHUD {
         Hooks.on("canvasTearDown", () => {
             this.renderVersion++;
             this.panelStates.clear();
-            this.syncTracker(false);
             document.getElementById("xjzl-player-hud")?.remove();
         });
 
@@ -143,16 +146,9 @@ export class PlayerHUD {
         return this.source?.actor;
     }
 
-    /** 只有本 HUD 接管过时才释放，避免抢走其他客户端界面的显示权。 */
-    static syncTracker(show) {
-        const tracker = game.xjzl?.api?.actionTracker;
-        if (show && tracker?.setPresentationOwner) {
-            this.ownsTracker = tracker.setPresentationOwner("xjzl-token-hud:player-hud");
-        } else if (this.ownsTracker) {
-            tracker?.setPresentationOwner?.(null);
-            this.ownsTracker = false;
-        }
-        return this.ownsTracker;
+    /** 系统仍负责动作计数，只接管独立窗口的显示。 */
+    static claimTracker() {
+        return game.xjzl?.api?.actionTracker?.setPresentationOwner?.("xjzl-token-hud:player-hud") ?? false;
     }
 
     /** 同一角色可有多个参战 Token，结束回合只能作用于本场景的当前行动者。 */
@@ -378,7 +374,6 @@ export class PlayerHUD {
         const old = document.getElementById("xjzl-player-hud");
         this.rememberPanel(old);
         if (!actor) {
-            this.syncTracker(false);
             old?.remove();
             return;
         }
@@ -413,7 +408,6 @@ export class PlayerHUD {
             }
             this.rememberPanel(old);
             hud.dataset.source = key;
-            hud.dataset.hasActions = String(Boolean(data.actions));
             hud.dataset.layout = game.settings.get("xjzl-token-hud", "playerLayout");
             const fixed = game.settings.get("xjzl-token-hud", "fixedMovePanel");
             hud.classList.toggle("is-panel-fixed", fixed);
@@ -456,7 +450,7 @@ export class PlayerHUD {
             category?.classList.add("is-open");
             category?.querySelector(".cat-btn").setAttribute("aria-expanded", "true");
             this.updateSafeArea(hud);
-            const trackerOwned = this.syncTracker(!!data.actions && !folded);
+            const trackerOwned = this.claimTracker();
             const trackerElement = hud.querySelector(".hud-action-tracker");
             if (trackerElement) trackerElement.hidden = !trackerOwned;
             if (old) {
@@ -483,7 +477,6 @@ export class PlayerHUD {
             hud.querySelectorAll(".scroll-area, .buff-list").forEach((el, i) => { el.scrollTop = state.scroll?.[i] || 0; });
         } catch (error) {
             if (!valid()) return;
-            this.syncTracker(false);
             old?.remove();
             console.error("XJZL Token HUD | 人物界面渲染失败", error);
         }
@@ -1231,9 +1224,6 @@ export class PlayerHUD {
                 ev.preventDefault(); ev.stopPropagation();
                 const isCollapsed = html.classList.toggle("collapsed");
                 toggleBtn.setAttribute("aria-expanded", String(!isCollapsed));
-                const trackerOwned = this.syncTracker(!isCollapsed && html.dataset.hasActions === "true");
-                const trackerElement = html.querySelector(".hud-action-tracker");
-                if (trackerElement) trackerElement.hidden = !trackerOwned;
             });
         }
 

@@ -102,6 +102,7 @@
             {{#each actions}}
             <button type="button" class="action-btn {{#if this.available}}is-available{{else}}is-spent{{/if}}" data-action="toggle-action" data-type="{{this.key}}" aria-pressed="{{this.available}}" data-tooltip="{{this.label}} · {{#if this.available}}可用{{else}}已用{{/if}}，点击调整"><span>{{this.short}}</span></button>
             {{/each}}
+            {{#if turn.majorAvailable}}<span class="turn-hint">主动作尚未使用</span>{{/if}}
         </div>
         {{/if}}
 
@@ -219,7 +220,6 @@
         {{#if turn}}
         <div class="turn-info">
             <span class="turn-label" title="{{#if turn.nextName}}下一位 · {{turn.nextName}}{{/if}}">{{turn.label}}</span>
-            {{#if turn.majorAvailable}}<span class="turn-hint">主动作尚未使用</span>{{/if}}
             {{#if turn.canEnd}}<button type="button" class="end-turn-btn" data-action="end-turn" data-round="{{turn.round}}" data-turn="{{turn.turn}}" data-combat-id="{{turn.combatId}}" data-combatant-id="{{turn.combatantId}}">结束回合</button>{{/if}}
         </div>
         {{/if}}

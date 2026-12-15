@@ -194,7 +194,31 @@
     & .turn-info::after { transform: scaleX(-1); }
     & .turn-info:has(.end-turn-btn) .turn-label { background: #211c12ad; }
     & .turn-info { right: 0; justify-content: center; }
-    & .turn-hint { color: var(--muted); font-size: 10px; opacity: .78; }
+    /* 提示占用动作列下沿，出现和消失时不挤动回合按钮。 */
+    & .hud-action-tracker:has(.turn-hint) { transform: translateY(-7px); }
+    & .turn-hint {
+        position: absolute;
+        top: calc(100% + 2px);
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0 16px;
+        white-space: nowrap;
+        background: linear-gradient(90deg, transparent, #20170ef2 15% 85%, transparent);
+        color: #ffdf95;
+        font: 700 12px/17px var(--display);
+        letter-spacing: .08em;
+        text-shadow: 0 1px 2px #100900;
+    }
+    & .turn-hint::before, & .turn-hint::after {
+        content: "";
+        width: 4px;
+        height: 4px;
+        background: #e3b86e;
+        transform: rotate(45deg);
+    }
     & .action-btn { width: 27px; height: 27px; font-size: 14px; box-shadow: inset 0 0 0 2px #1e190d69,0 2px 4px #0003; color: var(--gold); }
     & .action-btn.is-spent { background: #100f0e75; border-color: #e6dabe73; color: #ded6c9; }
     & .action-btn.is-spent::after { content:""; position:absolute; width: 24px; height:1px; background:#e9dec7; transform: rotate(-45deg); }
