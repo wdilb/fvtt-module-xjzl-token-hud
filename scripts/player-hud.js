@@ -7,17 +7,23 @@ export class PlayerHUD {
     // 定义一个防抖函数变量，防止短时间内多次重绘导致性能问题
     static debouncedRender = null;
     static initialized = false;
+    static renderVersion = 0;
+    static ownsTracker = false;
+    static panelStates = new Map();
+    static recentMoves = new Map();
+    static pinQueues = new Map();
+    static endingTurn = false;
 
     /**
      * 打开系统状态工具并锁定当前 Actor，复用 xjzl-system 的唯一状态盘入口。
      * @param {Actor} actor - 当前受控角色
      * @returns {Promise<void>}
      */
-    static async openStatusPicker(actor) {
+    static async openStatusPicker(actor, isCurrent = () => true) {
         try {
             const moduleUrl = foundry.utils.getRoute("systems/xjzl-system/module/applications/effect-selection-dialog.mjs");
             const { EffectSelectionDialog } = await import(moduleUrl);
-            EffectSelectionDialog.openForActor(actor);
+            if (isCurrent()) EffectSelectionDialog.openForActor(actor);
         } catch (err) {
             console.error("PlayerHUD Status Picker Error:", err);
         }
@@ -41,17 +47,46 @@ export class PlayerHUD {
         // 1. 监听 Token 选中 (使用防抖)
         // 无论是选中 1 个还是框选 100 个，50ms 内的操作都会被合并为一次调用
         Hooks.on("controlToken", () => this.debouncedRender());
+        Hooks.on("updateUser", user => {
+            if (user.id === game.user.id) this.debouncedRender();
+        });
+        Hooks.on("xjzl.actionTrackerReady", () => this.debouncedRender());
+
+        // 只记录本机已经生成消息的武学，不把取消配置或取消选人计入最近。
+        Hooks.on("xjzl.rollMove", (item, move, message) => {
+            const actor = item.actor;
+            if (!message || !actor?.isOwner || !move?.id) return;
+            const ref = item.id + "." + move.id;
+            const recent = this.recentMoves.get(actor.uuid) || [];
+            this.recentMoves.set(actor.uuid, [ref, ...recent.filter(key => key !== ref)].slice(0, 8));
+            if (actor === this.currentActor) this.debouncedRender();
+        });
 
         // 2. 监听数据变化 (使用防抖)
         // 只有当变化的 Actor 是当前被选中的 Actor 时才重绘
         Hooks.on("updateActor", (actor) => {
-            if (this.currentActor && this.currentActor.id === actor.id) this.debouncedRender();
+            if (this.currentActor?.uuid === actor.uuid || actor.id === game.user.character?.id || canvas.tokens?.controlled.some(t => t.actor?.id === actor.id)) this.debouncedRender();
         });
 
         // 3. 物品更新 (使用防抖)
         // 例如：消耗品数量变化、装备穿脱、招式修改
-        Hooks.on("updateItem", (item) => {
-            if (this.currentActor && this.currentActor.id === item.parent?.id) this.debouncedRender();
+        for (const hook of ["createItem", "updateItem", "deleteItem"]) {
+            Hooks.on(hook, item => {
+                if (item.parent?.uuid === this.currentActor?.uuid) this.debouncedRender();
+            });
+        }
+        Hooks.on("createToken", () => this.debouncedRender());
+        Hooks.on("updateToken", (_, changes) => {
+            if (["hidden", "actorId", "actorLink", "name"].some(key => key in changes)) this.debouncedRender();
+        });
+        for (const hook of ["deleteCombat", "createCombatant", "deleteCombatant", "updateCombatant"]) {
+            Hooks.on(hook, () => this.debouncedRender());
+        }
+        Hooks.on("canvasTearDown", () => {
+            this.renderVersion++;
+            this.panelStates.clear();
+            this.syncTracker(false);
+            document.getElementById("xjzl-player-hud")?.remove();
         });
 
         // 状态创建、叠层、持续时间和移除不会稳定地触发 Actor 更新，单独监听以保持状态胶囊即时同步。
@@ -83,18 +118,59 @@ export class PlayerHUD {
     }
 
     /**
-     * 获取当前控制的 Actor
-     * 规则：必须只选中一个 Token，且玩家拥有该 Token 的 Actor 权限
+     * 解析 HUD 角色来源：单选 Token 优先；普通玩家零选中时可按偏好回退到绑定角色。
+     * 回退角色仅在当前场景恰有一个可见 Token 时开放依赖位置的动作。
      */
+    static get source() {
+        if (!canvas?.ready || !canvas.tokens) return null;
+        const selected = canvas.tokens.controlled;
+        if (selected.length > 1) return null;
+        let token = selected[0];
+        if (!token) {
+            if (game.user.isGM || !game.settings.get("xjzl-token-hud", "useBoundCharacterFallback")) return null;
+            const bound = game.user.character;
+            if (!bound?.isOwner || bound.type === "container") return null;
+            const matches = canvas.tokens.placeables.filter(t => t.document.actorId === bound.id
+                && !t.document.hidden && t.isVisible && t.visible !== false && t.actor?.isOwner);
+            if (matches.length !== 1) return { actor: bound, token: null };
+            token = matches[0];
+        }
+        const actor = token.actor;
+        return actor?.isOwner && actor.type !== "container" ? { actor, token } : null;
+    }
+
     static get currentActor() {
-        if (!canvas?.tokens) return null;
-        const tokens = canvas.tokens.controlled;
-        if (tokens.length !== 1) return null;
-        const token = tokens[0];
-        if (!token.actor) return null;
-        if (!token.actor.isOwner) return null;
-        if (token.actor.type === "container") return null; //容器类直接忽略
-        return token.actor;
+        return this.source?.actor;
+    }
+
+    /** 只有本 HUD 接管过时才释放，避免抢走其他客户端界面的显示权。 */
+    static syncTracker(show) {
+        const tracker = game.xjzl?.api?.actionTracker;
+        if (show && tracker?.setPresentationOwner) {
+            this.ownsTracker = tracker.setPresentationOwner("xjzl-token-hud:player-hud");
+        } else if (this.ownsTracker) {
+            tracker?.setPresentationOwner?.(null);
+            this.ownsTracker = false;
+        }
+        return this.ownsTracker;
+    }
+
+    /** 同一角色可有多个参战 Token，结束回合只能作用于本场景的当前行动者。 */
+    static getTurn(token) {
+        const combat = game.combat;
+        if (!token || !combat?.isActive || !combat.started) return null;
+        const matches = c => c?.token?.uuid === token.document.uuid;
+        if (!combat.turns.some(matches)) return null;
+        const active = combat.combatant;
+        const next = combat.nextCombatant;
+        const visible = next && (game.user.isGM || (!next.hidden && !next.token?.hidden && next.token?.object?.isVisible));
+        return {
+            label: matches(active) ? "正在行动" : visible && matches(next) ? "下一位" : "等待",
+            nextName: visible ? next.name : null,
+            canEnd: matches(active) && (game.user.isGM || active.isOwner)
+                && combat.canUserModify(game.user, "update", { round: combat.round, turn: combat.turn }),
+            combatId: combat.id, combatantId: active?.id, round: combat.round, turn: combat.turn
+        };
     }
 
     /**
@@ -164,7 +240,7 @@ export class PlayerHUD {
 
         // --- 头部: 招式名 + 类型 Badge ---
         html += `<div style='${sHeader}'>
-                    <span style='font-weight:bold; color:#fff; font-size:14px;'>${move.name}</span>
+                    <span style='font-weight:bold; color:#fff; font-size:14px;'>${this.cleanRichText(move.name)}</span>
                     <span style='${sTypeBadge}'>${typeLabel}</span>
                  </div>`;
 
@@ -176,7 +252,7 @@ export class PlayerHUD {
         }
         const rangeClass = move.formulaFields?.range ? "xjzl-level-formula-result" : "";
         html += `<div style='${sSubInfo}'>
-                    <span>${item.name} · ${levelLabel}</span>
+                    <span>${this.cleanRichText(item.name)} · ${levelLabel}</span>
                     <div style='display:flex; align-items:center;'>
                         ${actionHtml}
                         ${move.range ? `<span><i class='fas fa-ruler-horizontal'></i> <span class='${rangeClass}'>${move.range}</span></span>` : ''}
@@ -257,7 +333,7 @@ export class PlayerHUD {
 
         // 1. 标题
         html += `<div style='${sHeader}'>
-                    ${item.name}
+                    ${this.cleanRichText(item.name)}
                     ${item.system.quantity > 1 ? `<span style='float:right; font-size:11px; color:#aaa'>x${item.system.quantity}</span>` : ''}
                  </div>`;
 
@@ -297,72 +373,151 @@ export class PlayerHUD {
      * 负责准备 HTML 并将其插入到页面中
      */
     static async renderHUD() {
-        const actor = this.currentActor;
-        const hudEl = document.getElementById("xjzl-player-hud");
-
-        // 记录我们打算渲染谁 (ID)
-        const targetId = actor ? actor.id : null;
-
+        const version = ++this.renderVersion;
+        const { actor, token } = this.source || {};
+        const old = document.getElementById("xjzl-player-hud");
+        this.rememberPanel(old);
         if (!actor) {
-            if (hudEl) hudEl.remove();
+            this.syncTracker(false);
+            old?.remove();
             return;
         }
 
+        const key = actor.uuid;
+        const valid = () => {
+            const live = this.source;
+            return version === this.renderVersion && live?.actor === actor && live.token === token;
+        };
+        const focusedResourceInput = old?.dataset.source === key
+            && old.contains(document.activeElement)
+            && document.activeElement.matches?.(".res-input");
+        if (focusedResourceInput) return;
+        const hasFocusedResourceInput = () => old?.dataset.source === key
+            && old.contains(document.activeElement)
+            && document.activeElement.matches?.(".res-input");
         try {
-            // 获取渲染所需的数据
-            const data = await this.getData(actor);
+            const data = await this.getData(actor, token);
+            if (!valid()) return;
+            if (hasFocusedResourceInput()) return;
+            const html = await foundry.applications.handlebars.renderTemplate("modules/xjzl-token-hud/templates/hud-player.hbs", data);
+            if (!valid()) return;
+            if (hasFocusedResourceInput()) return;
 
-            // 数据准备期间，玩家可能换了选中目标，再次检查
-            if (this.currentActor?.id !== targetId) return;
+            // 脱离页面解析并验证唯一根节点，避免意外的顶层元素参与 Foundry 的 flex 布局。
+            const template = document.createElement("template");
+            template.innerHTML = html;
+            const hud = template.content.firstElementChild;
+            if (template.content.childElementCount !== 1 || hud?.id !== "xjzl-player-hud"
+                || hud.querySelectorAll(":scope > .hud-dock > .dock-category").length !== 4) {
+                throw new Error("人物 HUD 模板结构不完整");
+            }
+            this.rememberPanel(old);
+            hud.dataset.source = key;
+            hud.dataset.hasActions = String(Boolean(data.actions));
+            hud.dataset.layout = game.settings.get("xjzl-token-hud", "playerLayout");
+            const fixed = game.settings.get("xjzl-token-hud", "fixedMovePanel");
+            hud.classList.toggle("is-panel-fixed", fixed);
+            const pin = hud.querySelector('[data-action="toggle-fixed-moves"]');
+            pin.setAttribute("aria-pressed", String(fixed));
+            pin.querySelector("span").textContent = fixed ? "已固定" : "固定";
+            const state = this.panelStates.get(key) || {};
+            const folded = old?.classList.contains("collapsed") ?? false;
+            hud.classList.toggle("collapsed", folded);
+            hud.querySelector(".toggle-hud-btn").setAttribute("aria-expanded", String(!folded));
+            hud.querySelector(".buff-panel").classList.toggle("is-collapsed", !!state.buffClosed);
+            hud.querySelector(".buff-toggle").setAttribute("aria-expanded", String(!state.buffClosed));
+            for (const group of hud.querySelectorAll(".equip-group")) {
+                const name = group.dataset.group || group.querySelector(".g-label").textContent;
+                if (state.groups?.has(name)) group.classList.toggle("collapsed", state.groups.get(name));
+            }
 
-            // 渲染 Handlebars 模板
-            const renderer = foundry.applications.handlebars.renderTemplate;
-            const html = await renderer("modules/xjzl-token-hud/templates/hud-player.hbs", data);
+            const sameSource = old?.dataset.source === key;
+            const focus = sameSource && old.contains(document.activeElement) ? document.activeElement : null;
+            const field = focus?.matches("input") ? focus : null;
+            const cursor = field && [field.selectionStart, field.selectionEnd];
+            const focusList = focus?.closest(".scroll-area[data-list]")?.dataset.list;
+            const focusScope = focusList ? `.scroll-area[data-list="${CSS.escape(focusList)}"] ` : "";
+            const focusSelector = focus?.dataset.action
+                ? focusScope + `[data-action="${CSS.escape(focus.dataset.action)}"]` + ["itemId", "moveId", "abilityIndex", "ref", "key", "type", "tab"]
+                    .filter(name => focus.dataset[name] !== undefined)
+                    .map(name => `[data-${name.replace(/[A-Z]/g, letter => "-" + letter.toLowerCase())}="${CSS.escape(focus.dataset[name])}"]`).join("")
+                : null;
+            const focusCategoryIndex = focus?.closest(".dock-category")
+                ? [...old.querySelectorAll(".dock-category")].indexOf(focus.closest(".dock-category"))
+                : -1;
+            const open = sameSource
+                ? [...old.querySelectorAll(".dock-category")].findIndex(c => c.classList.contains("is-open"))
+                : (state.openCategory ?? -1);
+            this.activateListeners(hud, actor, token);
+            this.filterMoves(hud, state.tab, state.search);
+            const unpinned = old?.classList.contains("is-panel-fixed") && !fixed;
+            const activeIndex = open === 0 && unpinned ? -1 : open;
+            const category = hud.querySelectorAll(".dock-category")[activeIndex >= 0 ? activeIndex : fixed ? 0 : -1];
+            category?.classList.add("is-open");
+            category?.querySelector(".cat-btn").setAttribute("aria-expanded", "true");
+            this.updateSafeArea(hud);
+            const trackerOwned = this.syncTracker(!!data.actions && !folded);
+            const trackerElement = hud.querySelector(".hud-action-tracker");
+            if (trackerElement) trackerElement.hidden = !trackerOwned;
+            if (old) {
+                old.dataset.replacing = "true";
+                old.replaceWith(hud);
+            }
+            else document.body.append(hud);
 
-            // 模板渲染期间再次检查
-            if (this.currentActor?.id !== targetId) return;
-
-            // DOM 操作：首次插入，后续原地更新子树
-            const currentHudEl = document.getElementById("xjzl-player-hud");
-
-            if (currentHudEl) {
-                // 保留根节点，避免刷新数值时触发 fixed/transform 动画和位置重置。
-                const wasCollapsed = currentHudEl.classList.contains("collapsed");
-                const wasBuffCollapsed = currentHudEl.querySelector(".buff-panel")?.classList.contains("is-collapsed") ?? false;
-                const preservedPanelIndex = Array.from(currentHudEl.querySelectorAll(".dock-category"))
-                    .findIndex(category => category.classList.contains("is-open"));
-                const temp = document.createElement("div");
-                temp.innerHTML = html;
-                const newEl = temp.firstElementChild;
-
-                currentHudEl.replaceChildren(...Array.from(newEl.childNodes));
-                currentHudEl.classList.toggle("collapsed", wasCollapsed);
-                currentHudEl.querySelector('[data-action="toggle-collapse"]')
-                    ?.setAttribute("aria-expanded", String(!wasCollapsed));
-                currentHudEl.querySelector(".buff-panel")?.classList.toggle("is-collapsed", wasBuffCollapsed);
-                currentHudEl.querySelector('[data-action="toggle-buffs"]')
-                    ?.setAttribute("aria-expanded", String(!wasBuffCollapsed));
-
-                if (preservedPanelIndex >= 0) {
-                    const preservedCategory = currentHudEl.querySelectorAll(".dock-category")[preservedPanelIndex];
-                    preservedCategory?.classList.add("is-open");
-                    preservedCategory?.querySelector(".cat-btn")
-                        ?.setAttribute("aria-expanded", "true");
+            if (field) {
+                const input = field.dataset.target
+                    ? hud.querySelector('.res-input[data-target="' + CSS.escape(field.dataset.target) + '"]')
+                    : hud.querySelector(".move-search input");
+                if (input) {
+                    if (field.dataset.dirty) {
+                        input.dataset.dirty = "true";
+                        input.value = field.value;
+                    }
+                    input.focus({ preventScroll: true });
+                    input.setSelectionRange(...cursor);
                 }
-            } else {
-                // 如果不存在，追加到 body
-                document.body.insertAdjacentHTML('beforeend', html);
             }
+            else if (focusSelector) hud.querySelector(focusSelector)?.focus({ preventScroll: true });
+            else if (focusCategoryIndex >= 0) hud.querySelectorAll(".dock-category")[focusCategoryIndex]?.querySelector(".cat-btn")?.focus({ preventScroll: true });
+            hud.querySelectorAll(".scroll-area, .buff-list").forEach((el, i) => { el.scrollTop = state.scroll?.[i] || 0; });
+        } catch (error) {
+            if (!valid()) return;
+            this.syncTracker(false);
+            old?.remove();
+            console.error("XJZL Token HUD | 人物界面渲染失败", error);
+        }
+    }
 
-            // 重新绑定事件监听器
-            const newHudEl = document.getElementById("xjzl-player-hud");
-            if (newHudEl) {
-                this.activateListeners(newHudEl, actor);
-                this.updateSafeArea(newHudEl);
+    /** 记住当前角色的浏览位置，不缓存任何尚未提交的资源值。 */
+    static rememberPanel(hud) {
+        if (!hud?.dataset.source) return;
+        const groups = new Map([...hud.querySelectorAll(".equip-group")].map(group => [
+            group.dataset.group || group.querySelector(".g-label").textContent, group.classList.contains("collapsed")
+        ]));
+        this.panelStates.set(hud.dataset.source, {
+            groups, buffClosed: hud.querySelector(".buff-panel").classList.contains("is-collapsed"),
+            openCategory: [...hud.querySelectorAll(".dock-category")].findIndex(category => category.classList.contains("is-open")),
+            tab: hud.querySelector('.move-tabs [aria-selected="true"]')?.dataset.tab,
+            search: hud.querySelector(".move-search input").value,
+            scroll: [...hud.querySelectorAll(".scroll-area, .buff-list")].map(el => el.scrollTop)
+        });
+    }
+
+    /** 统一处理全部和常用的搜索、分组与空态。 */
+    static filterMoves(hud, tab = "pinned", search = "") {
+        const query = search.trim().toLowerCase();
+        hud.querySelector(".move-search input").value = search;
+        hud.querySelectorAll(".move-tabs button").forEach(btn => btn.setAttribute("aria-selected", String(btn.dataset.tab === tab)));
+        for (const list of hud.querySelectorAll("[data-list]")) {
+            list.hidden = list.dataset.list !== tab;
+            for (const entry of list.querySelectorAll("[data-search]")) {
+                entry.hidden = !entry.dataset.search.toLowerCase().includes(query);
             }
-
-        } catch (err) {
-            console.error("PlayerHUD Render Error:", err);
+            for (const section of list.querySelectorAll(".move-group")) {
+                section.hidden = !section.querySelector("[data-search]:not([hidden])");
+            }
+            list.querySelector(".no-results").hidden = !query || !!list.querySelector("[data-search]:not([hidden])");
         }
     }
 
@@ -370,13 +525,14 @@ export class PlayerHUD {
      * 数据准备核心方法
      * 从 Actor 和 Item 中提取 HUD 所需的所有状态
      */
-    static async getData(actor) {
+    static async getData(actor, token) {
         const sys = actor.system;
         const res = sys.resources || {};
         const combat = sys.combat || {};
 
         // === A. 基础数值 (血量、内力、怒气) ===
-        const hp = res.hp || { value: 0, max: 1 };
+        const isCreature = actor.type === "creature";
+        const hp = isCreature ? (res.tili || res.hp || { value: 0, max: 1 }) : (res.hp || { value: 0, max: 1 });
         const mp = res.mp || { value: 0, max: 1 };
         const rage = res.rage || { value: 0 };
         const rageVal = Math.max(0, Math.min(10, rage.value));
@@ -384,104 +540,97 @@ export class PlayerHUD {
         const hutiValue = res.huti || 0;
         const hutiPercent = hp.max ? Math.min(100, (hutiValue / hp.max) * 100) : 0;
 
-        // === B. 常用招式 (Pinned Moves)  ===
-        const pinnedList = actor.getFlag("xjzl-system", "pinnedMoves") || [];
-        const shortcuts = [];
+        // 常用和全部共享同一次预览，避免置顶招式重复运行伤害计算。
+        const tracker = game.xjzl?.api?.actionTracker;
+        const actionState = tracker?.getActions?.(actor);
+        const labels = { major: ["主", "主要动作"], minor: ["次", "次要动作"], reaction: ["反", "反应动作"], swift: ["简", "简要动作"] };
+        const actions = actionState && tracker.setAction && tracker.setPresentationOwner
+            ? Object.entries(labels).map(([key, [short, label]]) => ({ key, short, label, available: actionState[key] !== false }))
+            : null;
+        const turn = this.getTurn(token);
+        if (turn) turn.majorAvailable = turn.canEnd && actionState?.major === true;
+        const stored = actor.getFlag("xjzl-system", "pinnedMoves");
+        const pins = new Set(Array.isArray(stored) ? stored : []);
+        const catalog = new Map();
+        const groups = [];
+        for (const item of actor.itemTypes?.wuxue || []) {
+            const entries = [];
+            for (const move of item.system.moves || []) {
+                const derived = item.calculateMoveDamage?.(move.id) || {};
+                const cost = derived.cost || move.currentCost || move.cost || {};
+                const primary = ["mp", "rage", "hp"].find(k => cost[k] > 0);
+                const action = tracker?.normalizeCastAction?.(move.actionCost);
+                const required = action === "charge" ? ["major", "minor"] : action === "full" ? Object.keys(labels) : [action];
+                // 只提示默认施展动作的缺口，实际施展动作仍可在出招时调整。
+                const spent = required.filter(key => actionState?.[key] === false).map(key => labels[key][1]);
+                const actionHint = spent.length ? spent.join("、") + "已用，仍可出招" : "";
+                const low = ["hp", "mp", "rage"].some(key => cost[key] > res[key]?.value);
+                const requiresWeapon = Boolean(move.weaponType && move.weaponType !== "none");
+                const weaponMismatch = requiresWeapon && derived.isWeaponMatch === false;
+                const hint = [actionHint, low && "预计资源不足", weaponMismatch && "武器不匹配"].filter(Boolean).join(" · ");
+                const ref = item.id + "." + move.id;
+                const entry = {
+                    ref, itemId: item.id, moveId: move.id, itemName: item.name, name: move.name,
+                    img: item.img, type: move.isUltimate ? "ultimate" : move.type, pinned: pins.has(ref),
+                    tooltip: this._buildMoveTooltip(item, move, derived) + (hint ? "<div>" + hint + "</div>" : ""),
+                    action: labels[action]?.[0] || ({full:"全", charge:"蓄", free:"免"})[action] || move.actionCost?.[0],
+                    amount: cost[primary], resource: ({mp:"内", rage:"怒", hp:"血"})[primary], actionHint,
+                    limited: low || weaponMismatch,
+                    stance: sys.martial?.stanceActive && sys.martial.stanceItemId === item.id && sys.martial.stance === move.id
+                };
+                entries.push(entry);
+                catalog.set(ref, entry);
+            }
+            if (entries.length) groups.push({name: item.name, entries});
+        }
 
-        if (Array.isArray(pinnedList)) {
-            for (const str of pinnedList) {
-                if (typeof str !== 'string') continue;
+        const abilities = [];
+        for (const [index, ability] of (sys.abilities || []).entries()) {
+            const checkEnabled = ability.check?.enabled === true;
+            if (!ability.isAttack && !checkEnabled && !ability.directEffects?.length) continue;
+            // 尝试获取本地化的伤害类型名称，获取不到默认显示"伤害"
+            let dmgTypeName = "伤害";
+            if (CONFIG.XJZL.damageTypes && CONFIG.XJZL.damageTypes[ability.damageType]) {
+                // 如果是 i18n 键，可以加 game.i18n.localize，如果本身就是中文可以直接用
+                dmgTypeName = game.i18n.localize(CONFIG.XJZL.damageTypes[ability.damageType]) || CONFIG.XJZL.damageTypes[ability.damageType];
+            }
 
-                // 如果是野兽特性：攻击、检定或直接状态任一项已配置即可发起。
-                // directEffects 是纯状态特性的可执行配置，与野兽卡 canUse 的判定保持一致。
-                if (str.startsWith("Ability.")) {
-                    const index = parseInt(str.split(".")[1]);
-                    const ability = actor.system.abilities[index];
-                    const checkEnabled = ability?.check?.enabled === true;
-                    const hasDirectEffects = ability?.directEffects?.length > 0;
-
-                    if (ability && (ability.isAttack || checkEnabled || hasDirectEffects)) {
-                        // 尝试获取本地化的伤害类型名称，获取不到默认显示"伤害"
-                        let dmgTypeName = "伤害";
-                        if (CONFIG.XJZL.damageTypes && CONFIG.XJZL.damageTypes[ability.damageType]) {
-                            // 如果是 i18n 键，可以加 game.i18n.localize，如果本身就是中文可以直接用
-                            dmgTypeName = game.i18n.localize(CONFIG.XJZL.damageTypes[ability.damageType]) || CONFIG.XJZL.damageTypes[ability.damageType];
-                        }
-
-                        // 检定摘要：豁免显示属性与 DC，对抗显示双方属性（与野兽卡摘要一致）
-                        let checkLine = "";
-                        if (checkEnabled) {
-                            const c = ability.check;
-                            const attrLabel = (key) => {
-                                const k = CONFIG.XJZL.attributes[key] || CONFIG.XJZL.skills[key] || CONFIG.XJZL.arts[key] || key;
-                                return game.i18n.localize(k);
-                            };
-                            if (c.mode === "contest") {
-                                checkLine = `<div style='font-size:12px; color:#3c5a70; margin-bottom:4px;'><i class='fas fa-bolt'></i> 对抗: ${attrLabel(c.contest.attAttr)} vs ${attrLabel(c.contest.defAttr)}</div>`;
-                            } else {
-                                checkLine = `<div style='font-size:12px; color:#3c5a70; margin-bottom:4px;'><i class='fas fa-shield-halved'></i> 豁免: ${attrLabel(c.save.attr)} DC ${c.save.dc}</div>`;
-                            }
-                        }
-
-                        // 这里的 HTML 属性全部使用单引号，防止与外层的双引号冲突！！！
-                        let tooltip = `<div style='text-align:left; min-width:160px; font-family:var(--font-serif); font-size:13px;'>
-                            <div style='border-bottom:1px solid rgba(255,255,255,0.2); margin-bottom:6px; padding-bottom:4px; font-weight:bold; color:#fff;'>${ability.name}</div>
-                            ${ability.isAttack ? `<div style='font-size:12px; color:#e74c3c; margin-bottom:4px;'><i class='fas fa-tint'></i> 预计${dmgTypeName}: ${ability.damage || 0}</div>` : ""}
-                            ${checkLine}
-                            <div style='font-size:11px; color:#aaa; line-height:1.4;'>${this.cleanRichText(ability.description) || "野兽基础攻击"}</div>
-                            <hr style='border:0; border-top:1px solid #444; margin:6px 0;'>
-                            <div style='font-size:10px; color:#777;'><i class='fas fa-mouse-pointer'></i> 左键使用（攻击、检定或施加状态）</div>
-                        </div>`;
-
-                        shortcuts.push({
-                            isAbility: true,
-                            abilityIndex: index,
-                            img: "modules/xjzl-token-hud/resource/creature-attack.png",
-                            move: { name: ability.name },
-                            tooltip: tooltip,
-                            cssType: "real",
-                            actionType: "use-ability"
-                        });
-                    }
-                    continue; // 结束当前循环，不往下执行人物招式的逻辑
-                }
-
-                // 解析存储的字符串 "ItemId.MoveId"
-                const [itemId, moveId] = str.split(".");
-                const item = actor.items.get(itemId);
-
-                if (item) {
-                    const move = item.system.moves?.find(m => m.id === moveId);
-                    if (move) {
-                        // 插入招式类型判断逻辑
-                        // 优先级: 绝招(ultimate) > 类型(real/feint/stance/qi)
-                        let moveTypeClass = move.type || "real";
-                        if (move.isUltimate) moveTypeClass = "ultimate";
-
-                        // 1. 计算实时数据 (伤害、消耗)
-                        // 我们尝试调用 Item 类中的 calculateMoveDamage 方法
-                        // 如果 Item 类没有这个方法，提供一个默认空对象防报错
-                        let derived = { damage: 0, cost: move.cost };
-
-                        if (typeof item.calculateMoveDamage === 'function') {
-                            // 注意：calculateMoveDamage 通常返回 { damage: X, breakdown: Y, cost: Z ... }
-                            derived = item.calculateMoveDamage(moveId) || derived;
-                        }
-
-                        // 2. 调用构建器生成 HTML Tooltip
-                        const detailedTooltip = this._buildMoveTooltip(item, move, derived);
-
-                        shortcuts.push({
-                            item: item,
-                            move: move,
-                            // 这里不再是简单的 moveDesc，而是完整的 HTML
-                            tooltip: detailedTooltip,
-                            cssType: moveTypeClass    // 传给模板用于显示颜色
-                        });
-                    }
+            // 检定摘要：豁免显示属性与 DC，对抗显示双方属性（与野兽卡摘要一致）
+            let checkLine = "";
+            if (checkEnabled) {
+                const c = ability.check;
+                const attrLabel = (key) => {
+                    const k = CONFIG.XJZL.attributes[key] || CONFIG.XJZL.skills[key] || CONFIG.XJZL.arts[key] || key;
+                    return game.i18n.localize(k);
+                };
+                if (c.mode === "contest") {
+                    checkLine = `<div style='font-size:12px; color:#3c5a70; margin-bottom:4px;'><i class='fas fa-bolt'></i> 对抗: ${attrLabel(c.contest.attAttr)} vs ${attrLabel(c.contest.defAttr)}</div>`;
+                } else {
+                    checkLine = `<div style='font-size:12px; color:#3c5a70; margin-bottom:4px;'><i class='fas fa-shield-halved'></i> 豁免: ${attrLabel(c.save.attr)} DC ${c.save.dc}</div>`;
                 }
             }
+
+            // 这里的 HTML 属性全部使用单引号，防止与外层的双引号冲突！！！
+            let tooltip = `<div style='text-align:left; min-width:160px; font-family:var(--font-serif); font-size:13px;'>
+                <div style='border-bottom:1px solid rgba(255,255,255,0.2); margin-bottom:6px; padding-bottom:4px; font-weight:bold; color:#fff;'>${this.cleanRichText(ability.name)}</div>
+                ${ability.isAttack ? `<div style='font-size:12px; color:#e74c3c; margin-bottom:4px;'><i class='fas fa-tint'></i> 预计${dmgTypeName}: ${ability.damage || 0}</div>` : ""}
+                ${checkLine}
+                <div style='font-size:11px; color:#aaa; line-height:1.4;'>${this.cleanRichText(ability.description) || "野兽基础攻击"}</div>
+                <hr style='border:0; border-top:1px solid #444; margin:6px 0;'>
+                <div style='font-size:10px; color:#777;'><i class='fas fa-mouse-pointer'></i> 左键使用（攻击、检定或施加状态）</div>
+            </div>`;
+
+
+            const ref = "Ability." + index;
+            const entry = {
+                ref, abilityIndex: index, isAbility: true, name: ability.name, itemName: "野兽特性",
+                img: "modules/xjzl-token-hud/resource/creature-attack.png", type: "real", tooltip, pinned: pins.has(ref)
+            };
+            abilities.push(entry);
+            catalog.set(ref, entry);
         }
+        if (abilities.length) groups.push({ name: "野兽特性", entries: abilities });
+        const shortcuts = [...pins].map(ref => catalog.get(ref)).filter(Boolean);
 
         // === C. 消耗品处理 (保持原有逻辑，稍作清洗) ===
         const processItem = (item) => {
@@ -609,8 +758,10 @@ export class PlayerHUD {
             actorImg: actor.img,
             neigongElement, stanceName, stanceDesc,
             hp, mp, rage, rageVal, hutiValue, hutiPercent,
-            hpPercent: (hp.value / hp.max) * 100,
-            mpPercent: (mp.value / mp.max) * 100,
+            hpTarget: isCreature ? "system.resources.tili.value" : "system.resources.hp.value",
+            canEditMp: !isCreature,
+            hpPercent: hp.max ? Math.max(0, Math.min(100, hp.value / hp.max * 100)) : 0,
+            mpPercent: mp.max ? Math.max(0, Math.min(100, mp.value / mp.max * 100)) : 0,
             rageDots: Array.from({ length: 10 }, (_, i) => ({ active: i < rageVal })),
             speed: combat.speedTotal || 0,
             buffs,
@@ -618,6 +769,11 @@ export class PlayerHUD {
             buffLayout: buffs.length <= 2 ? "is-compact" : "is-dense",
 
             shortcuts,          // 包含 rich html tooltip 的招式列表
+            recent: (this.recentMoves.get(actor.uuid) || []).map(ref => catalog.get(ref)).filter(Boolean),
+            groups, actorName: token?.name || actor.name,
+            actions,
+            turn,
+            canUseTokenActions: Boolean(token),
             consumables,        // 消耗品
             equipmentGroups,    // 装备
             skillGroups,        // 技能
@@ -723,70 +879,187 @@ export class PlayerHUD {
     /**
      * DOM 事件监听器绑定
      */
-    static activateListeners(html, actor) {
+    static activateListeners(html, actor, token) {
         if (!html) return;
-        // 0. 使用短暂打开、延迟关闭的 hover intent；新面板打开前先关闭旧面板。
-        const openTimers = new WeakMap();
-        const closeTimers = new WeakMap();
-        const clearCategoryTimers = category => {
-            window.clearTimeout(openTimers.get(category));
-            window.clearTimeout(closeTimers.get(category));
+        const sourceStillCurrent = () => {
+            const source = this.source;
+            return source?.actor === actor && source.token === token && actor.isOwner;
         };
-        let activeCategory = null;
-
-        html.querySelectorAll(".dock-category").forEach(category => {
+        const stillCurrent = () => {
+            return html.isConnected && sourceStillCurrent();
+        };
+        const hasSafeSource = () => {
+            if (stillCurrent() && token) return true;
+            ui.notifications.warn("请先选中出招角色。");
+            return false;
+        };
+        // 跨过人物区域进入浮层时留出时间。固定招式仅在离开其他分类后恢复。
+        const categories = [...html.querySelectorAll(".dock-category")];
+        let timer;
+        const show = current => {
+            window.clearTimeout(timer);
+            for (const category of categories) {
+                category.classList.toggle("is-open", category === current);
+                category.querySelector(".cat-btn").setAttribute("aria-expanded", String(category === current));
+            }
+        };
+        for (const category of categories) {
             const button = category.querySelector(".cat-btn");
-            const closeCategory = () => {
-                clearCategoryTimers(category);
-                category.classList.remove("is-open");
-                button?.setAttribute("aria-expanded", "false");
-                if (activeCategory === category) activeCategory = null;
+            const leave = () => {
+                window.clearTimeout(timer);
+                timer = window.setTimeout(() => {
+                    if (category.matches(":hover") || category.querySelector("input:focus")) return;
+                    show(html.classList.contains("is-panel-fixed") ? categories[0] : null);
+                }, 380);
             };
-            const openCategory = () => {
-                clearCategoryTimers(category);
-                html.querySelectorAll(".dock-category.is-open").forEach(other => {
-                    if (other !== category) {
-                        other.classList.remove("is-open");
-                        other.querySelector(".cat-btn")?.setAttribute("aria-expanded", "false");
-                    }
-                });
-                category.classList.add("is-open");
-                button?.setAttribute("aria-expanded", "true");
-                activeCategory = category;
-            };
-            const scheduleOpen = () => {
-                clearCategoryTimers(category);
-                html.querySelectorAll(".dock-category.is-open").forEach(other => {
-                    if (other === category) return;
-                    other.classList.remove("is-open");
-                    other.querySelector(".cat-btn")?.setAttribute("aria-expanded", "false");
-                });
-                openTimers.set(category, window.setTimeout(openCategory, 90));
-            };
-            const scheduleClose = () => {
-                window.clearTimeout(openTimers.get(category));
-                window.clearTimeout(closeTimers.get(category));
-                closeTimers.set(category, window.setTimeout(closeCategory, 260));
-            };
+            category.addEventListener("pointerenter", () => {
+                window.clearTimeout(timer);
+                timer = window.setTimeout(() => show(category), 90);
+            });
+            category.addEventListener("pointerleave", leave);
+            category.addEventListener("focusin", () => show(category));
+            category.addEventListener("focusout", e => {
+                if (!category.contains(e.relatedTarget)) leave();
+            });
+            button.addEventListener("click", () => show(category));
+            category.addEventListener("keydown", event => {
+                if (event.key !== "Escape" || event.isComposing) return;
+                event.stopPropagation();
+                button.focus({ preventScroll: true });
+                show(null);
+            });
+        }
+        html.querySelectorAll(".scroll-area, .buff-list").forEach(el => {
+            el.addEventListener("wheel", event => event.stopPropagation());
+        });
 
-            category.addEventListener("pointerenter", scheduleOpen);
-            category.addEventListener("pointerleave", scheduleClose);
-            category.addEventListener("focusin", openCategory);
-            category.addEventListener("focusout", event => {
-                if (!category.contains(event.relatedTarget)) closeCategory();
+        html.querySelectorAll('[data-action="open-sheet"], [data-action="stop-stance"]').forEach(button => {
+            button.addEventListener("keydown", event => {
+                if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    button.click();
+                }
             });
         });
-        // 1. 资源输入框 (双向绑定)
+        const paths = new Set(["system.resources.hp.value", "system.resources.mp.value", "system.resources.rage.value", "system.resources.huti"]);
+        paths.add("system.resources.tili.value");
         html.querySelectorAll('input.res-input').forEach(input => {
-            input.addEventListener("focus", ev => ev.currentTarget.select());
-            input.addEventListener("change", async (ev) => {
+            input.addEventListener("focus", () => input.select());
+            input.addEventListener("input", () => { input.dataset.dirty = "true"; });
+            input.addEventListener("blur", () => {
+                if (!html.dataset.replacing && stillCurrent()) this.debouncedRender?.();
+            });
+            input.addEventListener("keydown", ev => {
+                if (ev.isComposing) return;
+                if (ev.key === "Enter") { ev.preventDefault(); ev.currentTarget.blur(); }
+                if (ev.key === "Escape") {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    delete input.dataset.dirty;
+                    input.value = String(foundry.utils.getProperty(actor, input.dataset.target) ?? "");
+                    input.blur();
+                }
+            });
+            // 只在失焦时提交一次。重绘后的 input 不一定再产生原生 change 事件。
+            input.addEventListener("blur", async (ev) => {
+                if (!input.dataset.dirty || !stillCurrent() || html.dataset.replacing) return;
+                delete input.dataset.dirty;
                 ev.preventDefault(); ev.stopPropagation();
-                const target = ev.currentTarget.dataset.target;
-                const value = Number(ev.currentTarget.value);
-                if (!target || isNaN(value)) return;
-                await actor.update({ [target]: value });
+                const field = ev.currentTarget;
+                const target = field.dataset.target;
+                const entered = field.value.trim();
+                const current = Number(foundry.utils.getProperty(actor, target));
+                if (!paths.has(target) || !Number.isSafeInteger(Number(entered)) || !Number.isFinite(current) || !/^[+-]?\d+$/.test(entered)) {
+                    ui.notifications.warn("请输入整数、+增量或-减量。");
+                    field.value = String(foundry.utils.getProperty(actor, target) ?? "");
+                    return;
+                }
+                try {
+                    field.readOnly = true;
+                    const value = /^[+-]/.test(entered) ? { delta: Number(entered) } : Number(entered);
+                    await actor.changeResources({ [target]: value }, { cause: "manualAdjustment", source: "tokenHUD" });
+                } catch (error) {
+                    ui.notifications.error("资源调整失败：" + error.message);
+                    console.error("XJZL Token HUD | 资源调整失败", error);
+                } finally {
+                    field.readOnly = false;
+                    field.value = String(foundry.utils.getProperty(actor, target) ?? "");
+                }
             });
         });
+
+        html.querySelectorAll('[data-action="toggle-action"]').forEach(button => {
+            button.addEventListener("click", async event => {
+                event.preventDefault(); event.stopPropagation();
+                const tracker = game.xjzl?.api?.actionTracker;
+                if (!tracker || !stillCurrent()) return;
+                const actionType = event.currentTarget.dataset.type;
+                const current = tracker.getActions(actor);
+                if (!current) return;
+                button.disabled = true;
+                try { await tracker.setAction(actor, actionType, !current[actionType]); }
+                catch (error) { ui.notifications.error("动作调整失败：" + error.message); }
+                finally { button.disabled = false; }
+            });
+        });
+
+        html.querySelector('[data-action="end-turn"]')?.addEventListener("click", async event => {
+            event.preventDefault(); event.stopPropagation();
+            if (this.endingTurn) return;
+            const combat = game.combat;
+            const button = event.currentTarget;
+            const turn = this.getTurn(token);
+            if (!stillCurrent() || !turn?.canEnd || turn.combatId !== button.dataset.combatId
+                || turn.combatantId !== button.dataset.combatantId || turn.round !== Number(button.dataset.round)
+                || turn.turn !== Number(button.dataset.turn)) {
+                ui.notifications.warn("当前回合已变化，未推进战斗。");
+                return;
+            }
+            this.endingTurn = true;
+            button.disabled = true;
+            try { await combat.nextTurn(); }
+            catch (error) {
+                ui.notifications.error(`结束回合失败：${error.message}`);
+                console.error("XJZL Token HUD | 结束回合失败", error);
+            } finally {
+                this.endingTurn = false;
+                button.disabled = false;
+            }
+        });
+
+        html.querySelector('[data-action="toggle-fixed-moves"]')?.addEventListener("click", async event => {
+            event.preventDefault(); event.stopPropagation();
+            await game.settings.set("xjzl-token-hud", "fixedMovePanel", !game.settings.get("xjzl-token-hud", "fixedMovePanel"));
+        });
+        html.querySelectorAll('[data-action="move-tab"]').forEach(button => button.addEventListener("click", event => {
+            event.preventDefault(); event.stopPropagation();
+            this.filterMoves(html, event.currentTarget.dataset.tab, html.querySelector(".move-search input").value);
+        }));
+        html.querySelector('[data-action="search-moves"]').addEventListener("input", event => {
+            this.filterMoves(html, html.querySelector('.move-tabs [aria-selected="true"]').dataset.tab, event.currentTarget.value);
+        });
+        html.querySelectorAll('[data-action="toggle-pin"]').forEach(button => button.addEventListener("click", async event => {
+            event.preventDefault(); event.stopPropagation();
+            if (!stillCurrent()) return;
+            const key = button.dataset.ref;
+            button.disabled = true;
+            const previous = this.pinQueues.get(actor.uuid) || Promise.resolve();
+            const update = async () => {
+                if (!sourceStillCurrent()) return;
+                const stored = actor.getFlag("xjzl-system", "pinnedMoves");
+                const current = Array.isArray(stored) ? stored : [];
+                const next = current.includes(key) ? current.filter(entry => entry !== key) : [...current, key];
+                await actor.setFlag("xjzl-system", "pinnedMoves", next);
+            };
+            const operation = previous.then(update, update);
+            this.pinQueues.set(actor.uuid, operation);
+            try { await operation; }
+            catch (error) { ui.notifications.error("更新常用招式失败：" + error.message); }
+            finally {
+                if (this.pinQueues.get(actor.uuid) === operation) this.pinQueues.delete(actor.uuid);
+                button.disabled = false;
+            }
+        }));
 
         // 1. 打开完整角色卡
         html.querySelector('[data-action="open-sheet"]')?.addEventListener("click", (ev) => {
@@ -797,7 +1070,7 @@ export class PlayerHUD {
         html.querySelectorAll('[data-action="open-status-picker"]').forEach(el => {
             const openPicker = (ev) => {
                 ev.preventDefault(); ev.stopPropagation();
-                void this.openStatusPicker(actor);
+                if (stillCurrent()) void this.openStatusPicker(actor, sourceStillCurrent);
             };
             el.addEventListener("click", openPicker);
             el.addEventListener("keydown", (ev) => {
@@ -821,7 +1094,7 @@ export class PlayerHUD {
             el.addEventListener("click", async (ev) => {
                 ev.preventDefault(); ev.stopPropagation();
                 const key = ev.currentTarget.dataset.key;
-                if (key) await actor.rollAttributeTest(key);
+                if (key && stillCurrent()) await actor.rollAttributeTest(key);
             });
         });
 
@@ -829,6 +1102,7 @@ export class PlayerHUD {
         html.querySelectorAll('[data-action="use-move"]').forEach(el => {
             el.addEventListener("click", async (ev) => {
                 ev.preventDefault(); ev.stopPropagation();
+                if (!hasSafeSource()) return;
                 const { itemId, moveId } = ev.currentTarget.dataset;
                 const item = actor.items.get(itemId);
                 if (item) await item.roll(moveId);
@@ -846,6 +1120,7 @@ export class PlayerHUD {
         html.querySelectorAll('[data-action="use-ability"]').forEach(el => {
             el.addEventListener("click", async (ev) => {
                 ev.preventDefault(); ev.stopPropagation();
+                if (!hasSafeSource()) return;
 
                 const index = ev.currentTarget.dataset.abilityIndex;
 
@@ -872,6 +1147,7 @@ export class PlayerHUD {
         html.querySelectorAll('[data-action="use-item"]').forEach(el => {
             el.addEventListener("click", async (ev) => {
                 ev.preventDefault(); ev.stopPropagation();
+                if (!hasSafeSource()) return;
                 const itemId = ev.currentTarget.dataset.itemId;
                 const item = actor.items.get(itemId);
                 if (item) await item.use();
@@ -888,6 +1164,7 @@ export class PlayerHUD {
         html.querySelectorAll('[data-action="toggle-equip"]').forEach(el => {
             el.addEventListener("contextmenu", async (ev) => {
                 ev.preventDefault(); ev.stopPropagation();
+                if (!stillCurrent()) return;
                 const itemId = ev.currentTarget.dataset.itemId;
                 const item = actor.items.get(itemId);
                 if (item) await item.postToChat();
@@ -895,6 +1172,7 @@ export class PlayerHUD {
 
             el.addEventListener("click", async (ev) => {
                 ev.preventDefault(); ev.stopPropagation();
+                if (!stillCurrent()) return;
                 const itemId = ev.currentTarget.dataset.itemId;
                 const item = actor.items.get(itemId);
                 if (!item) return;
@@ -922,14 +1200,14 @@ export class PlayerHUD {
                     </div>`;
                     try {
                         const acupoint = await foundry.applications.api.DialogV2.prompt({
-                            window: { title: `装备: ${item.name}`, icon: "fas fa-gem" },
+                            window: { title: `装备: ${this.cleanRichText(item.name)}`, icon: "fas fa-gem" },
                             content: content,
                             ok: {
                                 label: "放入",
                                 callback: (event, button) => new FormData(button.form).get("acupoint")
                             }
                         });
-                        if (acupoint) await item.toggleEquip(acupoint);
+                        if (acupoint && sourceStillCurrent() && actor.items.get(itemId) === item) await item.toggleEquip(acupoint);
                     } catch (e) { /* Cancelled */ }
                 } else {
                     await item.toggleEquip();
@@ -942,7 +1220,7 @@ export class PlayerHUD {
         if (stanceBtn) {
             stanceBtn.addEventListener("click", async (ev) => {
                 ev.preventDefault(); ev.stopPropagation();
-                await actor.stopStance();
+                if (hasSafeSource()) await actor.stopStance();
             });
         }
 
@@ -953,6 +1231,9 @@ export class PlayerHUD {
                 ev.preventDefault(); ev.stopPropagation();
                 const isCollapsed = html.classList.toggle("collapsed");
                 toggleBtn.setAttribute("aria-expanded", String(!isCollapsed));
+                const trackerOwned = this.syncTracker(!isCollapsed && html.dataset.hasActions === "true");
+                const trackerElement = html.querySelector(".hud-action-tracker");
+                if (trackerElement) trackerElement.hidden = !trackerOwned;
             });
         }
 
@@ -972,6 +1253,7 @@ export class PlayerHUD {
         html.querySelectorAll('[data-action="roll-basic-attack"]').forEach(el => {
             el.addEventListener("click", async (ev) => {
                 ev.preventDefault(); ev.stopPropagation();
+                if (!hasSafeSource()) return;
                 await actor.rollBasicAttack(); // 调用 Actor 方法
             });
         });
@@ -980,6 +1262,7 @@ export class PlayerHUD {
         html.querySelectorAll('[data-action="roll-opp-attack"]').forEach(el => {
             el.addEventListener("click", async (ev) => {
                 ev.preventDefault(); ev.stopPropagation();
+                if (!hasSafeSource()) return;
                 await actor.rollBasicAttack({ mode: "opportunity" }); // 调用 Actor 方法
             });
         });

@@ -80,6 +80,49 @@ Hooks.once("init", async function () {
         onChange: (value) => updatePlayerHudScale(value)
     });
 
+    game.settings.register("xjzl-token-hud", "playerLayout", {
+        name: "人物 HUD 布局",
+        hint: "精简压低两侧面板；标准使用默认高度；展开增加状态显示空间。招式面板是否固定由单独设置控制。",
+        scope: "client",
+        config: true,
+        type: String,
+        choices: { compact: "精简", standard: "标准", expanded: "展开" },
+        default: "standard",
+        onChange: () => {
+            updatePlayerHudCenter();
+            PlayerHUD.debouncedRender?.();
+        }
+    });
+
+    game.settings.register("xjzl-token-hud", "fixedMovePanel", {
+        name: "固定招式面板",
+        hint: "鼠标离开后仍保持招式面板打开。",
+        scope: "client",
+        config: true,
+        type: Boolean,
+        default: false,
+        onChange: () => PlayerHUD.debouncedRender?.()
+    });
+
+    game.settings.register("xjzl-token-hud", "useBoundCharacterFallback", {
+        name: "未选中 Token 时显示绑定角色",
+        hint: "仅普通玩家在未选中 Token 时回退到本人绑定且有权限的角色。",
+        scope: "client",
+        config: true,
+        type: Boolean,
+        default: true,
+        onChange: () => PlayerHUD.debouncedRender?.()
+    });
+
+    game.settings.register("xjzl-token-hud", "autoSelectNpcTurn", {
+        name: "轮到 NPC 时自动选中",
+        hint: "GM 在空选或控制上一位 NPC 时，自动切换到当前场景的 NPC；不移动镜头。",
+        scope: "client",
+        config: true,
+        type: Boolean,
+        default: false
+    });
+
     // 注册设置: 完全隐藏敌方血条长度
     game.settings.register("xjzl-token-hud", "hideEnemyBars", {
         name: "隐藏敌方血条长度",
@@ -116,6 +159,31 @@ Hooks.on("canvasReady", function () {
     // 某些版本 ready 早于 canvasReady；这里补齐一次人物 HUD 初始化。
     if (!PlayerHUD.debouncedRender) PlayerHUD.init();
     else PlayerHUD.debouncedRender();
+});
+
+let lastAutoSelectedTurn = null;
+Hooks.on("updateCombat", (combat, changed, options) => {
+    if (options?.turnEvents === false || !game.user.isGM || !game.settings.get("xjzl-token-hud", "autoSelectNpcTurn")) return;
+    if (changed.turn === undefined && changed.round === undefined) return;
+    if (!canvas.ready || !combat.started || !combat.isActive || game.combat !== combat) return;
+    const selected = canvas.tokens.controlled;
+    const targeting = game.xjzl?.api?.actionTracker?.hasActiveTargetSelection;
+    if (!targeting || targeting() || selected.length > 1) return;
+    // 重排先攻不重新夺取控制，仅在空选或跟随上一位 NPC 时自动切换。
+    const previous = combat.previous?.combatantId;
+    if (previous === combat.combatant?.id && combat.previous.round === combat.round) return;
+    if (selected.length && (selected[0].actor?.hasPlayerOwner
+        || selected[0].document.uuid !== combat.combatants.get(previous)?.token?.uuid)) return;
+    if (document.activeElement?.closest?.("input, textarea, select, [contenteditable='true']")
+        || document.querySelector("dialog[open], [role='dialog'], .application.dialog")) return;
+    const combatant = combat.combatant;
+    const actor = combatant?.actor;
+    const token = combatant?.token?.object;
+    if (!combatant || !actor?.isOwner || actor.hasPlayerOwner || !["npc", "creature"].includes(actor.type) || !token || token.document.parent !== canvas.scene || token.document.hidden) return;
+    const turnKey = `${combat.id}:${combat.round}:${combat.turn}:${combatant.id}`;
+    if (lastAutoSelectedTurn === turnKey) return;
+    lastAutoSelectedTurn = turnKey;
+    token.control({ releaseOthers: true, pan: false });
 });
 
 /**
@@ -252,6 +320,7 @@ Hooks.on("deleteCombat", () => { // 战斗结束
 function updateSidebarOffset(isCollapsed) {
     const sidebar = document.getElementById("sidebar");
     const rect = sidebar?.getBoundingClientRect();
+    updatePlayerHudCenter(isCollapsed, rect);
     const measuredWidth = rect && rect.width > 0
         ? Math.ceil(window.innerWidth - rect.left + 12)
         : 0;
@@ -269,6 +338,7 @@ function updateSidebarOffset(isCollapsed) {
         window.setTimeout(() => {
             const liveSidebar = document.getElementById("sidebar");
             const liveRect = liveSidebar?.getBoundingClientRect();
+            updatePlayerHudCenter(isCollapsed, liveRect);
             const liveOffset = isCollapsed
                 ? 60
                 : Math.max(60, liveRect?.width > 0
@@ -279,6 +349,22 @@ function updateSidebarOffset(isCollapsed) {
             refreshPartyHudPositions();
         }, 260);
     }
+}
+
+/** 将人物 HUD 居中放在右侧原生侧栏左侧的可用区域内。 */
+function updatePlayerHudCenter(isCollapsed, sidebarRect) {
+    sidebarRect ||= document.getElementById("sidebar")?.getBoundingClientRect();
+    const sidebarOpen = isCollapsed !== true
+        && sidebarRect?.width > 180
+        && sidebarRect.left < window.innerWidth - 100;
+    const right = sidebarOpen ? sidebarRect.left : window.innerWidth;
+    document.documentElement.style.setProperty("--xjzl-player-hud-center", Math.round(right / 2) + "px");
+    const layout = game.settings.get("xjzl-token-hud", "playerLayout") || "standard";
+    const baseWidth = layout === "compact" ? 568 : layout === "expanded" ? 636 : 604;
+    const availableWidth = Math.max(0, right - 32);
+    document.documentElement.style.setProperty("--xjzl-player-fit", String(Math.max(0.8, availableWidth / baseWidth)));
+    const width = Math.min(baseWidth, availableWidth / 0.8);
+    document.documentElement.style.setProperty("--xjzl-player-width", `${width}px`);
 }
 
 /**

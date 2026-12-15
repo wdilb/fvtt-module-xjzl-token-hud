@@ -1,26 +1,26 @@
 <div id="xjzl-player-hud" aria-label="角色战术控制台">
-    <div class="player-hud-glow" aria-hidden="true"></div>
 
     <section class="hud-wing left" aria-label="资源与速度">
-        <div class="wing-heading"><span class="wing-mark"></span><span>资源与速度</span></div>
-        <div class="resource-cluster">
+        <div class="wing-heading">
             {{#if hutiValue}}
-            <div class="huti-badge" data-tooltip="护体真气"><i class="fas fa-shield-alt"></i><span>护体</span>
+            <div class="huti-badge" data-tooltip="护体真气；输入数值可手动调整（不等同伤害或治疗），也可使用 +5 / -10 相对调整"><i class="fas fa-shield-alt"></i><span>护体</span>
                 <input type="text" class="res-input huti-input" data-target="system.resources.huti" value="{{hutiValue}}" aria-label="护体真气">
             </div>
             {{/if}}
+        </div>
+        <div class="resource-cluster">
             <div class="resource-line hp-line">
                 <div class="res-bar hp">
                     <div class="bar-fill" style="width: {{hpPercent}}%;"></div>
                     {{#if hutiPercent}}<div class="bar-shield" style="width: {{hutiPercent}}%;"></div>{{/if}}
-                    <div class="bar-text"><input type="text" class="res-input" data-target="system.resources.hp.value" value="{{hp.value}}" aria-label="气血当前值"><span class="sep">/</span><span class="max">{{hp.max}}</span></div>
+                    <div class="bar-text"><input type="text" class="res-input" data-target="{{hpTarget}}" value="{{hp.value}}" aria-label="气血当前值" data-tooltip="手动资源调整，不等同伤害或治疗；可用 +5 / -10 相对调整"><span class="sep">/</span><span class="max">{{hp.max}}</span></div>
                 </div>
                 <div class="resource-meta"><span>气血</span></div>
             </div>
             <div class="resource-line mp-line">
                 <div class="res-bar mp">
                     <div class="bar-fill" style="width: {{mpPercent}}%;"></div>
-                    <div class="bar-text"><input type="text" class="res-input" data-target="system.resources.mp.value" value="{{mp.value}}" aria-label="内力当前值"><span class="sep">/</span><span class="max">{{mp.max}}</span></div>
+                    <div class="bar-text">{{#if canEditMp}}<input type="text" class="res-input" data-target="system.resources.mp.value" value="{{mp.value}}" aria-label="内力当前值" data-tooltip="手动资源调整，不等同伤害或治疗；可用 +5 / -10 相对调整">{{else}}<span data-tooltip="野兽没有可编辑的内力资源">{{mp.value}}</span>{{/if}}<span class="sep">/</span><span class="max">{{mp.max}}</span></div>
                 </div>
                 <div class="resource-meta"><span>内力</span></div>
             </div>
@@ -33,11 +33,10 @@
         </button>
 
         {{#if stanceName}}
-        <div class="stance-badge" data-action="stop-stance" data-tooltip="{{stanceDesc}}" data-tooltip-direction="UP">
+        <div class="stance-badge" role="button" tabindex="0" data-action="stop-stance" data-tooltip-html="{{stanceDesc}}" data-tooltip-direction="UP">
             <i class="fas fa-shield-alt"></i><span>{{stanceName}}</span><i class="fas fa-xmark stance-dismiss" aria-hidden="true"></i>
         </div>
         {{/if}}
-
         <div class="upper-actions" aria-label="战斗动作">
             <button class="combat-satellite left" type="button" data-action="roll-basic-attack" data-tooltip="普通攻击" data-tooltip-direction="UP">
                 <i class="fas fa-sword"></i><span>普攻</span>
@@ -46,15 +45,10 @@
                 <i class="fas fa-bullseye"></i><span>趁虚</span>
             </button>
         </div>
-
-        <div class="speed-stat" data-tooltip="速度">
-            <span class="label">速</span>
-            <span class="val">{{speed}}</span>
-        </div>
+        {{#unless canUseTokenActions}}<div class="source-hint">请先选中出招角色</div>{{/unless}}
 
         <div class="avatar-wrapper">
-            <div class="core-label">角色</div>
-            <div class="avatar-frame clickable" data-action="open-sheet" data-tooltip="点击打开角色面板">
+            <div class="avatar-frame clickable" role="button" tabindex="0" data-action="open-sheet" data-tooltip="{{actorName}} · 点击打开角色面板">
                 <img src="{{actorImg}}" class="avatar-img" alt="角色立绘">
                 <div class="aura-ring {{neigongElement}}"></div>
                 <div class="avatar-glare" aria-hidden="true"></div>
@@ -65,17 +59,17 @@
                 {{/each}}
             </div>
         </div>
-        <div class="rage-core" data-tooltip="当前怒气">
+        <div class="speed-stat" data-tooltip="速度"><span class="label">速</span><span class="val">{{speed}}</span></div>
+        <div class="rage-core" data-tooltip="怒气；输入数值可手动调整（不等同伤害或治疗），也可使用 +5 / -10 相对调整">
             <span class="rage-glyph">怒</span>
             <input type="text" class="res-input rage-input" data-target="system.resources.rage.value" value="{{rage.value}}" aria-label="怒气值">
         </div>
-        <div class="core-caption">已同步</div>
+
     </section>
 
     <section class="hud-wing right" aria-label="当前状态">
         <div class="buff-panel">
             <div class="buff-heading">
-                <span class="buff-heading-line" aria-hidden="true"></span>
                 <button class="buff-toggle" type="button" data-action="toggle-buffs" data-tooltip="收起/展开状态" aria-label="收起或展开状态列表" aria-expanded="true">
                     <i class="fas fa-yin-yang" aria-hidden="true"></i><span>状态</span><i class="fas fa-chevron-up buff-toggle-icon" aria-hidden="true"></i>
                 </button>
@@ -84,11 +78,11 @@
             {{#if buffs.length}}
             <div class="buff-list {{buffLayout}}" aria-label="当前状态列表">
                 {{#each buffs}}
-                <div class="buff-chip" data-action="open-status-picker" data-tooltip-html="{{{tooltip}}}" data-tooltip-class="xjzl-buff-tooltip-host" data-tooltip-direction="UP" role="button" tabindex="0" aria-label="打开状态工具：{{name}}">
+                <div class="buff-chip" data-action="open-status-picker" data-tooltip-html="{{tooltip}}" data-tooltip-class="xjzl-buff-tooltip-host" data-tooltip-direction="UP" role="button" tabindex="0" aria-label="打开状态工具：{{name}}">
                     <img src="{{img}}" class="buff-icon" alt="{{name}}">
                     <span class="buff-name">{{name}}</span>
                     {{#if stackLabel}}<span class="buff-stack">{{stackLabel}}</span>{{/if}}
-                    {{#if durationLabel}}<span class="buff-duration">剩余 {{durationLabel}}</span>{{/if}}
+                    {{#if durationLabel}}<span class="buff-duration">{{durationLabel}}</span>{{/if}}
                 </div>
                 {{/each}}
             </div>
@@ -103,21 +97,59 @@
     </section>
 
     <nav class="hud-dock" aria-label="角色操作">
-        <span class="dock-label">操作</span>
+        {{#if actions}}
+        <div class="hud-action-tracker" aria-label="战斗动作计数">
+            {{#each actions}}
+            <button type="button" class="action-btn {{#if this.available}}is-available{{else}}is-spent{{/if}}" data-action="toggle-action" data-type="{{this.key}}" aria-pressed="{{this.available}}" data-tooltip="{{this.label}} · {{#if this.available}}可用{{else}}已用{{/if}}，点击调整"><span>{{this.short}}</span></button>
+            {{/each}}
+        </div>
+        {{/if}}
 
         <div class="dock-category">
         {{!-- 面板交互项使用 tabindex=-1，让鼠标焦点留在分类内部，避免 focusout 在 click 前关闭面板。 --}}
             <button class="cat-btn" type="button" aria-expanded="false" aria-haspopup="true" data-tooltip="常用招式" aria-label="常用招式"><i class="fas fa-fist-raised"></i><span>招式</span></button>
             <div class="cat-content">
-                <div class="panel-heading"><span>常用招式</span></div>
-                <div class="scroll-area"><div class="simple-grid">
-                    {{#each shortcuts}}
-                    <div class="item-btn move {{cssType}}" tabindex="-1" data-action="{{#if actionType}}{{actionType}}{{else}}use-move{{/if}}" data-item-id="{{item.id}}" data-move-id="{{move.id}}" data-ability-index="{{abilityIndex}}" data-tooltip="{{{tooltip}}}" data-tooltip-direction="UP">
-                        <img src="{{#if img}}{{img}}{{else}}{{item.img}}{{/if}}" alt="{{move.name}}">
-                        <span class="label">{{move.name}}</span>
-                    </div>
-                    {{/each}}
-                </div>{{#unless shortcuts}}<div class="empty-tip">暂无常用招式</div>{{/unless}}</div>
+                <div class="panel-heading"><span>招式</span><button type="button" class="fixed-moves-toggle" data-action="toggle-fixed-moves" aria-pressed="false" aria-label="固定招式面板" title="固定后，鼠标离开时仍保持招式面板打开"><i class="fas fa-thumbtack"></i><span>固定</span></button></div>
+                <div class="move-tabs" role="tablist">
+                    <button type="button" role="tab" data-action="move-tab" data-tab="pinned" aria-selected="true">常用</button>
+                    <button type="button" role="tab" data-action="move-tab" data-tab="all" aria-selected="false">全部</button>
+                    <button type="button" role="tab" data-action="move-tab" data-tab="recent" aria-selected="false">最近</button>
+                </div>
+                <label class="move-search"><i class="fas fa-search"></i><input type="search" data-action="search-moves" aria-label="搜索武学或招式" placeholder="搜索招式"></label>
+                {{#*inline "moveTile"}}
+                <div class="move-tile" data-search="{{itemName}} {{name}}">
+                    <button class="item-btn move {{type}} {{#if limited}}is-limited{{/if}}" type="button"
+                        data-action="{{#if isAbility}}use-ability{{else}}use-move{{/if}}" data-item-id="{{itemId}}"
+                        data-move-id="{{moveId}}" data-ability-index="{{abilityIndex}}" data-tooltip-html="{{tooltip}}" data-tooltip-direction="UP">
+                        <img src="{{img}}" alt="">
+                        <i class="fas fa-reply counter-mark" aria-hidden="true"></i>
+                        {{#if action}}<span class="move-action">{{action}}{{#if actionHint}}<span class="action-warning" role="img" aria-label="{{actionHint}}">!</span>{{/if}}</span>{{/if}}
+                        {{#if amount}}<span class="move-cost">{{resource}} {{amount}}</span>{{/if}}
+                        <span class="label">{{#if stance}}◆ {{/if}}{{name}}</span>
+                    </button>
+                    <button type="button" class="move-pin" data-action="toggle-pin" data-ref="{{ref}}" aria-pressed="{{pinned}}"
+                        data-tooltip="{{#if pinned}}取消常用{{else}}设为常用{{/if}}" aria-label="{{#if pinned}}取消常用{{else}}设为常用{{/if}} · {{name}}"><i class="{{#if pinned}}fas{{else}}far{{/if}} fa-star" aria-hidden="true"></i></button>
+                </div>
+                {{/inline}}
+                <div class="scroll-area" data-list="pinned">
+                    <div class="simple-grid">{{#each shortcuts}}{{> moveTile}}{{/each}}</div>
+                    {{#unless shortcuts}}<div class="empty-tip">还没有常用招式，前往全部置顶</div>{{/unless}}
+                    <div class="empty-tip no-results" hidden>未找到匹配的常用招式</div>
+                </div>
+                <div class="scroll-area" data-list="recent" hidden>
+                    <div class="simple-grid">{{#each recent}}{{> moveTile}}{{/each}}</div>
+                    {{#unless recent}}<div class="empty-tip">本次会话尚未施展武学</div>{{/unless}}
+                    <div class="empty-tip no-results" hidden>未找到匹配的招式</div>
+                </div>
+                <div class="scroll-area" data-list="all" hidden>
+                    {{#each groups}}
+                    <section class="move-group">
+                        <div class="move-title">{{name}}</div>
+                        <div class="simple-grid">{{#each entries}}{{> moveTile}}{{/each}}</div>
+                    </section>
+                    {{else}}<div class="empty-tip">暂无可用招式</div>{{/each}}
+                    <div class="empty-tip no-results" hidden>未找到匹配的招式</div>
+                </div>
             </div>
         </div>
 
@@ -127,7 +159,7 @@
                 <div class="panel-heading"><span>消耗品</span></div>
                 <div class="scroll-area"><div class="simple-grid">
                     {{#each consumables}}
-                    <div class="item-btn" tabindex="-1" data-action="use-item" data-item-id="{{id}}" data-tooltip="{{{tooltip}}}" data-tooltip-direction="UP">
+                    <div class="item-btn" tabindex="-1" data-action="use-item" data-item-id="{{id}}" data-tooltip-html="{{tooltip}}" data-tooltip-direction="UP">
                         <img src="{{img}}" alt="{{name}}"><span class="qty">{{system.quantity}}</span><span class="label">{{name}}</span>
                     </div>
                     {{/each}}
@@ -145,7 +177,7 @@
                         <div class="group-header" tabindex="-1" title="点击折叠/展开"><span class="g-label">{{label}}</span><div class="header-right"><span class="g-count">{{items.length}}</span><i class="fas fa-chevron-down g-icon"></i></div></div>
                         <div class="group-items">
                             {{#each items}}
-                            <div class="item-btn {{#if system.equipped}}equipped{{/if}}" tabindex="-1" data-action="toggle-equip" data-item-id="{{id}}" data-tooltip="{{{tooltip}}}" data-tooltip-direction="UP">
+                            <div class="item-btn {{#if system.equipped}}equipped{{/if}}" tabindex="-1" data-action="toggle-equip" data-item-id="{{id}}" data-tooltip-html="{{tooltip}}" data-tooltip-direction="UP">
                                 <img src="{{img}}" alt="{{name}}">{{#if system.equipped}}<i class="fas fa-check equip-mark"></i>{{/if}}<span class="label">{{name}}</span>
                             </div>
                             {{/each}}
@@ -184,5 +216,12 @@
                 </div>
             </div>
         </div>
+        {{#if turn}}
+        <div class="turn-info">
+            <span class="turn-label" title="{{#if turn.nextName}}下一位 · {{turn.nextName}}{{/if}}">{{turn.label}}</span>
+            {{#if turn.majorAvailable}}<span class="turn-hint">主动作尚未使用</span>{{/if}}
+            {{#if turn.canEnd}}<button type="button" class="end-turn-btn" data-action="end-turn" data-round="{{turn.round}}" data-turn="{{turn.turn}}" data-combat-id="{{turn.combatId}}" data-combatant-id="{{turn.combatantId}}">结束回合</button>{{/if}}
+        </div>
+        {{/if}}
     </nav>
 </div>
