@@ -16,15 +16,29 @@ export class PlayerHUD {
     /**
      * 打开系统状态工具并锁定当前 Actor，复用 xjzl-system 的唯一状态盘入口。
      * @param {Actor} actor - 当前受控角色
+     * @param {Function} [isCurrent] - 异步打开期间校验当前绑定角色是否仍有效
      * @returns {Promise<void>}
      */
     static async openStatusPicker(actor, isCurrent = () => true) {
         try {
+            if (!isCurrent()) return;
+            const effectPicker = game.xjzl?.api?.effectPicker;
+            if (typeof effectPicker?.openForActor === "function") {
+                await effectPicker.openForActor(actor);
+                return;
+            }
+            const DialogClass = game.xjzl?.applications?.EffectSelectionDialog;
+            if (typeof DialogClass?.openForActor === "function") {
+                await DialogClass.openForActor(actor);
+                return;
+            }
+            // 仅在未暴露公开入口的旧版源码开发目录中回退到动态导入。
             const moduleUrl = foundry.utils.getRoute("systems/xjzl-system/module/applications/effect-selection-dialog.mjs");
             const { EffectSelectionDialog } = await import(moduleUrl);
-            if (isCurrent()) EffectSelectionDialog.openForActor(actor);
+            if (isCurrent()) await EffectSelectionDialog.openForActor(actor);
         } catch (err) {
-            console.error("PlayerHUD Status Picker Error:", err);
+            console.error("XJZL Token HUD | 打开状态工具失败:", err);
+            ui.notifications?.error("打开状态工具失败，请确认 xjzl-system 已更新至支持 HUD 状态盘入口的版本。");
         }
     }
 
