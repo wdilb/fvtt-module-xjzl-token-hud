@@ -1,7 +1,7 @@
 {
   "id": "xjzl-token-hud",
   "title": "侠界之旅 Token HUD",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "compatibility": {
     "minimum": "14",
     "maximum": "14",
@@ -13,8 +13,8 @@
         "id": "xjzl-system",
         "type": "system",
         "compatibility": {
-          "minimum": "2.0.0",
-          "verified": "2.0.8"
+          "minimum": "2.1.2",
+          "verified": "2.1.2"
         }
       }
     ],
