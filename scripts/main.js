@@ -7,6 +7,7 @@
  * =================================================================
  */
 import { PlayerHUD } from "./player-hud.js";
+import { ChatActionsHUD } from "./chat-actions-hud.js";
 // --- 全局状态管理对象 ---
 const HUD_STATE = {
     // 记录 Token 上一次的数值(HP/内力/怒气)，用于计算动画方向 (涨/跌)
@@ -147,6 +148,7 @@ Hooks.once("init", async function () {
  */
 Hooks.once("ready", function () {
     PlayerHUD.init();
+    ChatActionsHUD.init();
     if (canvas.ready) initHudSystem();
 });
 
@@ -159,6 +161,7 @@ Hooks.on("canvasReady", function () {
     // 某些版本 ready 早于 canvasReady；这里补齐一次人物 HUD 初始化。
     if (!PlayerHUD.debouncedRender) PlayerHUD.init();
     else PlayerHUD.debouncedRender();
+    ChatActionsHUD.init();
 });
 
 let targetSelectionApi = null;

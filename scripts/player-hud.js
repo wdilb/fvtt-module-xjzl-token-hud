@@ -375,6 +375,7 @@ export class PlayerHUD {
         this.rememberPanel(old);
         if (!actor) {
             old?.remove();
+            Hooks.callAll("xjzl.playerHudRendered", null);
             return;
         }
 
@@ -458,6 +459,7 @@ export class PlayerHUD {
                 old.replaceWith(hud);
             }
             else document.body.append(hud);
+            Hooks.callAll("xjzl.playerHudRendered", hud);
 
             if (field) {
                 const input = field.dataset.target
@@ -758,8 +760,6 @@ export class PlayerHUD {
             rageDots: Array.from({ length: 10 }, (_, i) => ({ active: i < rageVal })),
             speed: combat.speedTotal || 0,
             buffs,
-            // 少量状态用紧凑横向徽章，避免网格行把单个状态拉成大卡片。
-            buffLayout: buffs.length <= 2 ? "is-compact" : "is-dense",
 
             shortcuts,          // 包含 rich html tooltip 的招式列表
             recent: (this.recentMoves.get(actor.uuid) || []).map(ref => catalog.get(ref)).filter(Boolean),
@@ -1224,6 +1224,7 @@ export class PlayerHUD {
                 ev.preventDefault(); ev.stopPropagation();
                 const isCollapsed = html.classList.toggle("collapsed");
                 toggleBtn.setAttribute("aria-expanded", String(!isCollapsed));
+                Hooks.callAll("xjzl.playerHudRendered", html);
             });
         }
 

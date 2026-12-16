@@ -1,7 +1,16 @@
 <div id="xjzl-player-hud" aria-label="角色战术控制台">
 
+    {{#if turn.canEnd}}
+    <div class="turn-info">
+        <span class="turn-label"{{#if turn.nextName}} tabindex="0" aria-label="{{turn.label}}，下一位 {{turn.nextName}}" data-tip="下一位 · {{turn.nextName}}"{{/if}}><i class="fas fa-diamond"></i>{{turn.label}}</span>
+        <button type="button" class="end-turn-btn" data-action="end-turn" data-round="{{turn.round}}" data-turn="{{turn.turn}}" data-combat-id="{{turn.combatId}}" data-combatant-id="{{turn.combatantId}}">结束回合<i class="fas fa-angles-right"></i></button>
+    </div>
+    {{/if}}
     <section class="hud-wing left" aria-label="资源与速度">
         <div class="wing-heading">
+            {{#if turn}}{{#unless turn.canEnd}}
+            <span class="turn-label"{{#if turn.nextName}} tabindex="0" aria-label="{{turn.label}}，下一位 {{turn.nextName}}" data-tip="下一位 · {{turn.nextName}}"{{/if}}><i class="fas fa-diamond"></i>{{turn.label}}</span>
+            {{/unless}}{{/if}}
             {{#if hutiValue}}
             <div class="huti-badge" data-tooltip="护体真气；输入数值可手动调整（不等同伤害或治疗），也可使用 +5 / -10 相对调整"><i class="fas fa-shield-alt"></i><span>护体</span>
                 <input type="text" class="res-input huti-input" data-target="system.resources.huti" value="{{hutiValue}}" aria-label="护体真气">
@@ -76,13 +85,12 @@
                 <span class="buff-count">{{#if buffs.length}}{{buffs.length}} 项{{else}}清静{{/if}}</span>
             </div>
             {{#if buffs.length}}
-            <div class="buff-list {{buffLayout}}" aria-label="当前状态列表">
+            <div class="buff-list" aria-label="当前状态列表">
                 {{#each buffs}}
                 <div class="buff-chip" data-action="open-status-picker" data-tooltip-html="{{tooltip}}" data-tooltip-class="xjzl-buff-tooltip-host" data-tooltip-direction="UP" role="button" tabindex="0" aria-label="打开状态工具：{{name}}">
                     <img src="{{img}}" class="buff-icon" alt="{{name}}">
                     <span class="buff-name">{{name}}</span>
                     {{#if stackLabel}}<span class="buff-stack">{{stackLabel}}</span>{{/if}}
-                    {{#if durationLabel}}<span class="buff-duration">{{durationLabel}}</span>{{/if}}
                 </div>
                 {{/each}}
             </div>
@@ -102,7 +110,7 @@
             {{#each actions}}
             <button type="button" class="action-btn {{#if this.available}}is-available{{else}}is-spent{{/if}}" data-action="toggle-action" data-type="{{this.key}}" aria-pressed="{{this.available}}" data-tooltip="{{this.label}} · {{#if this.available}}可用{{else}}已用{{/if}}，点击调整"><span>{{this.short}}</span></button>
             {{/each}}
-            {{#if turn.majorAvailable}}<span class="turn-hint">主动作尚未使用</span>{{/if}}
+            {{#if turn.majorAvailable}}<span class="turn-hint">主要动作尚未使用</span>{{/if}}
         </div>
         {{/if}}
 
@@ -217,11 +225,5 @@
                 </div>
             </div>
         </div>
-        {{#if turn}}
-        <div class="turn-info">
-            <span class="turn-label" title="{{#if turn.nextName}}下一位 · {{turn.nextName}}{{/if}}">{{turn.label}}</span>
-            {{#if turn.canEnd}}<button type="button" class="end-turn-btn" data-action="end-turn" data-round="{{turn.round}}" data-turn="{{turn.turn}}" data-combat-id="{{turn.combatId}}" data-combatant-id="{{turn.combatantId}}">结束回合</button>{{/if}}
-        </div>
-        {{/if}}
     </nav>
 </div>

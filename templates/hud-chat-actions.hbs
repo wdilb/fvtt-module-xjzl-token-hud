@@ -1,0 +1,70 @@
+{{#if condensed}}
+<aside id="xjzl-chat-actions-hud" class="is-condensed" aria-label="待处理行动数量" aria-live="polite">
+    {{#if targeting}}待办 {{count}}{{else}}<button type="button" data-action="expand">展开行动 · {{count}}</button>{{/if}}
+</aside>
+{{else}}
+<aside id="xjzl-chat-actions-hud" class="{{#if finished}}is-result{{/if}}" aria-label="我的行动与请求" aria-live="polite" data-message-id="{{messageId}}" data-result-id="{{resultId}}">
+    {{#if hasMany}}
+    <nav class="chat-pager" aria-label="切换待办">
+        <button type="button" data-action="previous" aria-label="上一条"><i class="fas fa-chevron-left"></i></button>
+        <span>{{index}}</span>
+        <button type="button" data-action="next" aria-label="下一条"><i class="fas fa-chevron-right"></i></button>
+    </nav>
+    {{/if}}
+    {{#if finished}}
+    <i class="chat-result-icon fas fa-{{icon}}" aria-hidden="true"></i>
+    {{else}}
+    <span class="chat-kind">{{heading}}</span>
+    {{/if}}
+    <div class="chat-copy">
+        {{#if resultLabel}}<div class="chat-status">{{resultLabel}}</div>{{/if}}
+        <div class="chat-title">
+            <strong title="{{title}}">{{title}}</strong>
+            {{#if awaitingFeint}}
+            <span class="chat-feint-wait"><i class="fas fa-hourglass-half" aria-hidden="true"></i>等待看破 · {{progress.completed}}/{{progress.total}}</span>
+            {{else if showStatus}}<span class="chat-status">{{status}}</span>{{/if}}
+        </div>
+        <div class="chat-action-context">
+            {{#if source}}<span class="chat-source">{{source}}</span>{{/if}}
+            {{#if hasTargets}}
+            {{#if source}}<i class="fas fa-long-arrow-alt-right" aria-label="对"></i>{{/if}}
+            <div class="chat-targets">
+                {{#each targets}}<div><span>{{name}}</span>{{#if hit}}<em>{{hit}}</em>{{/if}}</div>{{/each}}
+            </div>
+            {{/if}}
+        </div>
+        {{#if roundDetails.length}}
+        <div class="chat-action-rounds" aria-label="虚招进度">
+            {{#each roundDetails}}<div><strong>{{targetName}}</strong>{{#each rounds}}<span>第 {{number}} 轮 · {{label}}</span>{{/each}}</div>{{/each}}
+        </div>
+        {{/if}}
+        {{#if error}}<span class="chat-error" role="alert">{{error}}</span><button type="button" data-action="refresh">刷新状态</button>{{/if}}
+    </div>
+    {{#if actions.length}}
+    <div class="chat-primary">
+        {{#each actions}}
+        <button type="button" data-action="execute" {{#if earlyDamage}}class="early-damage"{{/if}} data-action-name="{{action}}" data-intent="{{intent}}" {{#if role}}data-role="{{role}}"{{/if}} {{#if busy}}disabled{{/if}}>
+            {{#if busy}}处理中{{else if earlyDamage}}<i class="fas fa-triangle-exclamation" aria-hidden="true"></i>提前应用伤害{{else}}{{label}}{{/if}}
+        </button>
+        {{/each}}
+    </div>
+    {{/if}}
+    <div class="chat-tools">
+        <button type="button" data-action="open-message" data-tip="查看原卡" aria-label="查看原卡"><i class="fas fa-scroll"></i></button>
+        {{#if more.length}}
+        <details>
+            <summary data-tip="更多操作" aria-label="更多操作"><i class="fas fa-ellipsis-h"></i></summary>
+            <div class="chat-options">
+                <div class="options-title">更多操作</div>
+                {{#each more}}
+                <button type="button" data-action="execute" data-action-name="{{action}}" data-intent="{{intent}}" {{#if cardId}}data-card-id="{{cardId}}" data-panel-id="{{panelId}}"{{/if}} {{#if role}}data-role="{{role}}"{{/if}} {{#if busy}}disabled{{/if}}><span>{{label}}</span><i class="fas fa-angle-right" aria-hidden="true"></i></button>
+                {{/each}}
+                {{#if manualDamage}}<small>手动结算使用当前瞄准，原卡仍可应用伤害。</small>{{/if}}
+                {{#if undoWarning}}<small>撤回后请核对怒气、特效和脚本后果。</small>{{/if}}
+            </div>
+        </details>
+        {{/if}}
+        <button type="button" data-action="dismiss" aria-label="隐藏此条提示" data-tip="只隐藏本机提示"><i class="fas fa-xmark"></i></button>
+    </div>
+</aside>
+{{/if}}
